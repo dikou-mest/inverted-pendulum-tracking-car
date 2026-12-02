@@ -1,0 +1,27 @@
+# IDE / Language Server
+.cache/
+.DS_Store
+Thumbs.db
+
+# Keil MDK build outputs & local user state
+*.uvguix.*
+*.axf
+*.bin
+*.hex
+*.elf
+*.map
+*.lst
+*.o
+*.d
+*.crf
+*.dep
+*.lnp
+*.sct
+*.fed
+*.htm
+*.build_log.htm
+JLinkLog.txt
+DebugConfig/
+Listings/
+Objects/
+xinmeng/MDK-ARM/xinmeng/
