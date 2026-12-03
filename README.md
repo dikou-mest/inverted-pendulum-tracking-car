@@ -2,6 +2,51 @@
 
 第十九届“芯梦启航”高年级组智能小车类竞赛（一阶倒立摆循迹识别小车）代码仓库。
 
-## 目录说明
+## 工程结构（三层架构）
 
-- `xinmeng/`：STM32CubeMX 与 MDK-ARM / EIDE 基础工程（MCU：`STM32F103VET6`）
+- `xinmeng/Core/`：STM32CubeMX 生成的外设与启动框架（MCU：`STM32F103VET6`，`72 MHz`）
+- `xinmeng/MDK-ARM/`：EIDE / Keil MDK 工程配置（`ARMCLANG 6`，`512 KB Flash / 64 KB RAM`）
+- `xinmeng/User/app/`（应用层）：
+  - `app_config.h`：引脚定义、机械参数、控制周期与默认 PID 参数
+  - `common_typedef.h`：系统状态、菜单页面、传感器与控制状态结构体
+  - `app_system.c/.h`：系统初始化、声光提示、按键处理、OLED 刷新与蓝牙指令调度
+- `xinmeng/User/mw/`（中间层）：
+  - `mw_interrupt.c/.h`：`TIM6` 5 ms（200 Hz）固定周期控制中断
+  - `mw_attitude.c/.h`：MPU6050 上电零偏校准与动态加速度门控互补滤波
+  - `mw_pendulum_ctrl.c/.h`：旋转倒立摆串级控制（外环倾角 PID + 水平臂位置 P → 内环 `TIM8` 速度闭环 PI）及底盘差速循迹控制
+  - `mw_pid.c/.h`：通用限幅 PID 控制器
+- `xinmeng/User/hal/`（硬件抽象层）：
+  - `hal_motor.c/.h`：TB6612 三路电机驱动（10 kHz PWM）
+  - `hal_encoder.c/.h`：`TIM2` / `TIM4` / `TIM8` 正交编码器读取
+  - `hal_mpu6050.c/.h`：`I2C1` MPU6050 驱动（`0x69` / `0x68` 自动探测与总线恢复）
+  - `hal_track.c/.h`：8 路数字灰度循迹、直角拐角与横线识别
+  - `hal_oled.c/.h`：0.96 寸 SSD1306 软件 I2C 驱动与三页菜单显示
+  - `hal_gpio.c/.h`：LED、低电平触发蜂鸣器、4 按键消抖扫描
+  - `hal_uart.c/.h`：蓝牙串口 `USART2` 收发与调试指令解析
+  - `hal_flash.c/.h`：片内 Flash 末页（`0x0807F800`）参数掉电保存
+
+## 硬件引脚分配
+
+| 模块 | 引脚 / 外设 | 说明 |
+| :--- | :--- | :--- |
+| 底盘左轮（A 路） | `PA6 (TIM3_CH1)`, `PE10 (AIN1)`, `PB2 (AIN2)`, `PE9 (STBY)` | 编码器 `TIM2 (PA0/PA1)` |
+| 底盘右轮（B 路） | `PE11 (TIM1_CH2)`, `PE14 (BIN1)`, `PE15 (BIN2)`, `PE9 (STBY)` | 编码器 `TIM4 (PD12/PD13)` |
+| 倒立摆电机 | `PE13 (TIM1_CH3)`, `PD10 (AIN1)`, `PD9 (AIN2)`, `PD11 (STBY)` | 编码器 `TIM8 (PC6/PC7)` |
+| MPU6050 | `PB8 (I2C1_SCL)`, `PB9 (I2C1_SDA)` | 过导电滑环装于摆杆 |
+| 0.96 寸 OLED | `PB11 (SCL)`, `PB13 (SDA)` | 软件 I2C，`SSD1306 (0x78)` |
+| 8 路数字循迹 | `PB5, PB4, PB3, PD7, PD2, PD0, PC11, PA8` | 从左到右排列，黑线高电平 |
+| 独立按键 | `PC0 (KEY1)`, `PC1 (KEY2)`, `PC2 (KEY3)`, `PC3 (KEY4)` | 上拉输入，低电平有效 |
+| 蜂鸣器 / LED | `PA7 (蜂鸣器，低电平触发)`, `PB15 (LED)` | 启动与停车声光提示 |
+| 蓝牙串口 | `PA2 (USART2_TX)`, `PA3 (USART2_RX)` | 波特率 `230400` |
+
+## 按键与蓝牙调试说明
+
+- **按键操作**：
+  - `KEY1` 短按：启动 / 紧急停止
+  - `KEY2` 短按：切换 OLED 页面（`HOME` / `PARAMS` / `SENSOR`）；`PARAMS` 页下长按切换待调参数项
+  - `KEY3`：主页短按一键标定摆杆零点并清零里程、长按切换 `TRK`(循迹) / `BAL`(纯平衡不计圈)；调参页短按/长按增大参数
+  - `KEY4`：主页短按从 Flash 重载参数；调参页短按减小参数；长按保存参数到 Flash
+- **蓝牙指令（`USART2` 换行结尾）**：
+  - `START` / `STOP` / `ZERO` / `SAVE`
+  - `MODE=0`（循迹） / `MODE=1`（纯平衡）
+  - `P1=` / `I1=` / `D1=` / `POS=` / `P2=` / `I2=` / `P3=` / `D3=` / `SPD=` / `TEL=1`
