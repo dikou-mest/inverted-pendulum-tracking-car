@@ -3,7 +3,8 @@ name: xinmeng
 type: ARM
 deviceName: null
 packDir: null
-srcDirs: []
+srcDirs:
+  - ../User
 virtualFolder:
   name: <virtual_root>
   files: []
@@ -29,28 +30,6 @@ virtualFolder:
                 - path: ../Core/Src/stm32f1xx_it.c
                 - path: ../Core/Src/stm32f1xx_hal_msp.c
               folders: []
-            - name: App
-              files:
-                - path: ../User/app/app_system.c
-              folders: []
-            - name: Middleware
-              files:
-                - path: ../User/mw/mw_attitude.c
-                - path: ../User/mw/mw_interrupt.c
-                - path: ../User/mw/mw_pendulum_ctrl.c
-                - path: ../User/mw/mw_pid.c
-              folders: []
-            - name: HAL
-              files:
-                - path: ../User/hal/hal_encoder.c
-                - path: ../User/hal/hal_flash.c
-                - path: ../User/hal/hal_gpio.c
-                - path: ../User/hal/hal_motor.c
-                - path: ../User/hal/hal_angle.c
-                - path: ../User/hal/hal_oled.c
-                - path: ../User/hal/hal_track.c
-                - path: ../User/hal/hal_uart.c
-              folders: []
     - name: Drivers
       files: []
       folders:
@@ -59,7 +38,6 @@ virtualFolder:
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_gpio_ex.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc_ex.c
-            - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc_ex.c
@@ -70,6 +48,7 @@ virtualFolder:
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash_ex.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_exti.c
+            - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim_ex.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_uart.c
@@ -90,15 +69,15 @@ targets:
         - STM32F103xE
       incList:
         - ../Core/Inc
-        - ../User/app
-        - ../User/mw
-        - ../User/hal
         - ../Drivers/STM32F1xx_HAL_Driver/Inc
         - ../Drivers/STM32F1xx_HAL_Driver/Inc/Legacy
         - ../Drivers/CMSIS/Device/ST/STM32F1xx/Include
         - ../Drivers/CMSIS/Include
         - .cmsis/include
         - RTE/_xinmeng
+        - ../User/app
+        - ../User/hal
+        - ../User/mw
       libList: []
     excludeList: []
     settings:
@@ -216,16 +195,16 @@ targets:
           afterBuildTasks: []
           asm-compiler:
             $use: asm-auto
+            misc-controls: ""
           beforeBuildTasks: []
           c/cpp-compiler:
             language-c: c99
             language-cpp: c++11
-            one-elf-section-per-function: true
-            optimization: level-1
-            warnings: ac5-like-warnings
+            link-time-optimization: false
+            optimization: level-0
           global:
             output-debug-info: enable
-            use-microLIB: true
+            use-microLIB: false
           linker:
             $outputTaskExcludes:
               - .bin
