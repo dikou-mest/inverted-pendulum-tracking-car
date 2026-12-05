@@ -306,14 +306,15 @@ void hal_display_home(const system_status_t *sys,
     format_track_bits(trk->bits, trk_str);
 
     const char *mode_str = (sys->run_mode == RUN_MODE_BALANCE) ? "BAL" : "TRK";
+    const char *fault_str = sys->sensor_fault ? "ADC!" : (att->in_deadzone ? "DZ!" : "OK");
     snprintf(line, sizeof(line), "%s ST:%-5s %s",
-             mode_str, state_to_str(sys->state), sys->imu_fault ? "IMU!" : "OK");
+             mode_str, state_to_str(sys->state), fault_str);
     hal_oled_show_line(0U, line);
 
     snprintf(line, sizeof(line), "Ang:%+6.2f deg", att->pendulum_angle_deg);
     hal_oled_show_line(1U, line);
 
-    snprintf(line, sizeof(line), "P:%+5.1f R:%+5.1f", att->pitch_deg, att->roll_deg);
+    snprintf(line, sizeof(line), "ADC:%4u  V:%4.2fV", att->raw_adc, att->raw_voltage);
     hal_oled_show_line(2U, line);
 
     snprintf(line, sizeof(line), "Spd:%+4.0f Dis:%4.0f", ctrl->forward_speed, ctrl->odom_distance_mm);
@@ -376,17 +377,16 @@ void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
 
 void hal_display_sensor(const attitude_state_t *att,
                         const pendulum_ctrl_state_t *ctrl,
-                        const track_state_t *trk,
-                        uint8_t mpu_addr)
+                        const track_state_t *trk)
 {
     char line[24];
     char trk_str[10];
     format_track_bits(trk->bits, trk_str);
 
-    snprintf(line, sizeof(line), "SENSOR MPU:0x%02X", (unsigned)(mpu_addr >> 1U));
-    hal_oled_show_line(0U, line);
+    hal_oled_show_line(0U, "SENSOR WDD35D4 (PA4)");
 
-    snprintf(line, sizeof(line), "P:%+5.1f R:%+5.1f", att->pitch_deg, att->roll_deg);
+    snprintf(line, sizeof(line), "ADC:%4u V:%4.2f %s",
+             att->raw_adc, att->raw_voltage, att->in_deadzone ? "DZ!" : "OK ");
     hal_oled_show_line(1U, line);
 
     snprintf(line, sizeof(line), "Ang:%+6.2f G:%+5.1f", att->pendulum_angle_deg, att->pendulum_gyro_dps);

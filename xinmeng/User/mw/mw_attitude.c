@@ -1,16 +1,11 @@
 #include "mw_attitude.h"
 #include "app_config.h"
-#include "hal_mpu6050.h"
-#include <math.h>
+#include "hal_angle.h"
 #include <string.h>
 
-static float s_gyro_bias_x = 0.0f;
-static float s_gyro_bias_y = 0.0f;
-static float s_gyro_bias_z = 0.0f;
-static float s_pitch_deg = 0.0f;
-static float s_roll_deg = 0.0f;
-static float s_xy_deg = 0.0f;
-static float s_yaw_deg = 0.0f;
+static float s_raw_deg = 0.0f;
+static float s_prev_deg = 0.0f;
+static float s_rate_dps = 0.0f;
 static uint8_t s_angle_inited = 0U;
 
 static float wrap_deg_180(float deg)
@@ -32,70 +27,48 @@ void mw_attitude_init(attitude_state_t *att)
     {
         memset(att, 0, sizeof(*att));
     }
-    s_gyro_bias_x = 0.0f;
-    s_gyro_bias_y = 0.0f;
-    s_gyro_bias_z = 0.0f;
-    s_pitch_deg = 0.0f;
-    s_roll_deg = 0.0f;
-    s_xy_deg = 0.0f;
-    s_yaw_deg = 0.0f;
+    s_raw_deg = 0.0f;
+    s_prev_deg = 0.0f;
+    s_rate_dps = 0.0f;
     s_angle_inited = 0U;
 }
 
 int8_t mw_attitude_calibrate(attitude_state_t *att)
 {
-    const uint16_t sample_cnt = 100U;
-    float sum_gx = 0.0f;
-    float sum_gy = 0.0f;
-    float sum_gz = 0.0f;
-    float sum_ax = 0.0f;
-    float sum_ay = 0.0f;
-    float sum_az = 0.0f;
+    const uint16_t sample_cnt = 20U;
+    uint32_t adc_sum = 0U;
     uint16_t ok_cnt = 0U;
 
-    for (uint16_t i = 0; i < sample_cnt; i++)
+    for (uint16_t i = 0U; i < sample_cnt; i++)
     {
-        mpu6050_raw_t raw;
-        if (hal_mpu6050_read_raw(&raw) == 0)
+        uint16_t adc_val = 0U;
+        if (hal_angle_read_raw_avg(&adc_val) == 0)
         {
-            float ax, ay, az, gx, gy, gz;
-            hal_mpu6050_convert(&raw, &ax, &ay, &az, &gx, &gy, &gz);
-            sum_ax += ax;
-            sum_ay += ay;
-            sum_az += az;
-            sum_gx += gx;
-            sum_gy += gy;
-            sum_gz += gz;
+            adc_sum += adc_val;
             ok_cnt++;
         }
-        HAL_Delay(5U);
+        HAL_Delay(2U);
     }
 
-    if (ok_cnt < 20U)
+    if (ok_cnt < 10U)
     {
         return -1;
     }
 
-    float inv = 1.0f / (float)ok_cnt;
-    s_gyro_bias_x = sum_gx * inv;
-    s_gyro_bias_y = sum_gy * inv;
-    s_gyro_bias_z = sum_gz * inv;
-
-    float ax_mean = sum_ax * inv;
-    float ay_mean = sum_ay * inv;
-    float az_mean = sum_az * inv;
-
-    s_pitch_deg = atan2f(-ax_mean, az_mean) * (180.0f / M_PI);
-    s_roll_deg  = atan2f(ay_mean, az_mean) * (180.0f / M_PI);
-    s_xy_deg    = atan2f(-ax_mean, ay_mean) * (180.0f / M_PI);
-    s_yaw_deg   = 0.0f;
+    uint16_t adc_mean = (uint16_t)(adc_sum / ok_cnt);
+    s_raw_deg = hal_angle_adc_to_deg(adc_mean);
+    s_prev_deg = s_raw_deg;
+    s_rate_dps = 0.0f;
     s_angle_inited = 1U;
 
     if (att)
     {
-        att->pitch_deg = s_pitch_deg;
-        att->roll_deg = s_roll_deg;
-        att->yaw_deg = 0.0f;
+        att->raw_adc = adc_mean;
+        att->raw_voltage = hal_angle_adc_to_voltage(adc_mean);
+        att->raw_angle_deg = s_raw_deg;
+        att->pendulum_angle_deg = s_raw_deg;
+        att->pendulum_gyro_dps = 0.0f;
+        att->in_deadzone = hal_angle_is_deadzone(adc_mean);
         att->calibrated = 1U;
     }
 
@@ -109,80 +82,36 @@ int8_t mw_attitude_update_5ms(attitude_state_t *att, const ctrl_params_t *params
         return -1;
     }
 
-    mpu6050_raw_t raw;
-    if (hal_mpu6050_read_raw(&raw) != 0)
+    uint16_t adc_avg = 0U;
+    if (hal_angle_read_raw_avg(&adc_avg) != 0)
     {
         return -1;
     }
 
-    float ax, ay, az, gx, gy, gz;
-    hal_mpu6050_convert(&raw, &ax, &ay, &az, &gx, &gy, &gz);
-
-    gx -= s_gyro_bias_x;
-    gy -= s_gyro_bias_y;
-    gz -= s_gyro_bias_z;
-
-    att->accel_x_g = ax;
-    att->accel_y_g = ay;
-    att->accel_z_g = az;
-    att->gyro_x_dps = gx;
-    att->gyro_y_dps = gy;
-    att->gyro_z_dps = gz;
-
-    float acc_pitch = atan2f(-ax, az) * (180.0f / M_PI);
-    float acc_roll  = atan2f(ay, az) * (180.0f / M_PI);
-    float acc_xy    = atan2f(-ax, ay) * (180.0f / M_PI);
+    float raw_deg_instant = hal_angle_adc_to_deg(adc_avg);
+    att->raw_adc = adc_avg;
+    att->raw_voltage = hal_angle_adc_to_voltage(adc_avg);
+    att->in_deadzone = hal_angle_is_deadzone(adc_avg);
 
     if (!s_angle_inited)
     {
-        s_pitch_deg = acc_pitch;
-        s_roll_deg = acc_roll;
-        s_xy_deg = acc_xy;
+        s_raw_deg = raw_deg_instant;
+        s_prev_deg = raw_deg_instant;
+        s_rate_dps = 0.0f;
         s_angle_inited = 1U;
     }
     else
     {
-        /* 动态加速度门控：小车剧烈加减速导致合加速度偏离 1g 时降低加速度计修正权重 */
-        float acc_mag = sqrtf(ax * ax + ay * ay + az * az);
-        float alpha = ATTITUDE_ACC_ALPHA;
-        if (fabsf(acc_mag - 1.0f) > 0.12f)
-        {
-            alpha *= 0.15f;
-        }
+        s_raw_deg = ANGLE_LPF_ALPHA * raw_deg_instant + (1.0f - ANGLE_LPF_ALPHA) * s_raw_deg;
 
-        float pred_pitch = wrap_deg_180(s_pitch_deg + gy * CTRL_DT_S);
-        float err_pitch  = wrap_deg_180(acc_pitch - pred_pitch);
-        s_pitch_deg      = wrap_deg_180(pred_pitch + alpha * err_pitch);
-
-        float pred_roll  = wrap_deg_180(s_roll_deg + gx * CTRL_DT_S);
-        float err_roll   = wrap_deg_180(acc_roll - pred_roll);
-        s_roll_deg       = wrap_deg_180(pred_roll + alpha * err_roll);
-
-        float pred_xy    = wrap_deg_180(s_xy_deg + gz * CTRL_DT_S);
-        float err_xy     = wrap_deg_180(acc_xy - pred_xy);
-        s_xy_deg         = wrap_deg_180(pred_xy + alpha * err_xy);
-
-        if (fabsf(gz) > 0.3f)
-        {
-            s_yaw_deg += gz * CTRL_DT_S;
-        }
+        float inst_rate_dps = (s_raw_deg - s_prev_deg) / CTRL_DT_S;
+        s_prev_deg = s_raw_deg;
+        s_rate_dps = GYRO_LPF_ALPHA * inst_rate_dps + (1.0f - GYRO_LPF_ALPHA) * s_rate_dps;
     }
 
-    att->pitch_deg = s_pitch_deg;
-    att->roll_deg = s_roll_deg;
-    att->yaw_deg = s_yaw_deg;
-
-    float raw_deg = mw_attitude_get_raw_pendulum_deg(att);
-#if PENDULUM_ANGLE_AXIS == 1
-    float raw_gyro = gx * PENDULUM_ANGLE_SIGN;
-#elif PENDULUM_ANGLE_AXIS == 2
-    float raw_gyro = gz * PENDULUM_ANGLE_SIGN;
-#else
-    float raw_gyro = gy * PENDULUM_ANGLE_SIGN;
-#endif
-
-    att->pendulum_angle_deg = wrap_deg_180(raw_deg - params->zero_angle_deg);
-    att->pendulum_gyro_dps = raw_gyro;
+    att->raw_angle_deg = s_raw_deg;
+    att->pendulum_angle_deg = wrap_deg_180(s_raw_deg - params->zero_angle_deg);
+    att->pendulum_gyro_dps = s_rate_dps;
 
     return 0;
 }
@@ -193,11 +122,5 @@ float mw_attitude_get_raw_pendulum_deg(const attitude_state_t *att)
     {
         return 0.0f;
     }
-#if PENDULUM_ANGLE_AXIS == 1
-    return wrap_deg_180(s_roll_deg * PENDULUM_ANGLE_SIGN);
-#elif PENDULUM_ANGLE_AXIS == 2
-    return wrap_deg_180(s_xy_deg * PENDULUM_ANGLE_SIGN);
-#else
-    return wrap_deg_180(s_pitch_deg * PENDULUM_ANGLE_SIGN);
-#endif
+    return s_raw_deg;
 }

@@ -15,14 +15,14 @@ typedef enum
     SYS_STATE_STOP,         /* 手动停止（电机关闭，倾角仍实时更新） */
     SYS_STATE_FALLEN,       /* 摆杆超限倾倒保护停机 */
     SYS_STATE_FINISHED,     /* 完成一圈循迹自动停车 */
-    SYS_STATE_ERROR         /* 硬件故障（如 MPU6050 通信异常） */
+    SYS_STATE_ERROR         /* 硬件故障（如角度传感器 ADC 采集异常） */
 } sys_state_t;
 
 typedef enum
 {
-    SCREEN_MODE_HOME = 0,   /* 主界面：倾角、系统状态、圈数/路程 */
+    SCREEN_MODE_HOME = 0,   /* 主界面：倾角、ADC 原值、系统状态、圈数/路程 */
     SCREEN_MODE_PARAMS,     /* 调参界面：PID、零点、基础速度、运行模式 */
-    SCREEN_MODE_SENSOR      /* 传感器调试界面：8路循迹、Pitch/Roll、编码器 */
+    SCREEN_MODE_SENSOR      /* 传感器调试界面：WDD35D4 原值/电压、8路循迹、编码器 */
 } screen_mode_t;
 
 typedef enum
@@ -51,31 +51,14 @@ typedef enum
 
 typedef struct
 {
-    int16_t accel_x;
-    int16_t accel_y;
-    int16_t accel_z;
-    int16_t temp_raw;
-    int16_t gyro_x;
-    int16_t gyro_y;
-    int16_t gyro_z;
-} mpu6050_raw_t;
+    uint16_t raw_adc;         /* WDD35D4 12 位 ADC 采样均值 (0~4095) */
+    float raw_voltage;        /* 传感器换算模拟电压 (0~3.3V) */
+    float raw_angle_deg;      /* 未减 zero_angle_deg 前的原始摆杆倾角 (deg) */
 
-typedef struct
-{
-    float accel_x_g;
-    float accel_y_g;
-    float accel_z_g;
-    float gyro_x_dps;
-    float gyro_y_dps;
-    float gyro_z_dps;
-
-    float pitch_deg;        /* 绕 Y 轴俯仰角 (deg) */
-    float roll_deg;         /* 绕 X 轴横滚角 (deg) */
-    float yaw_deg;          /* Z 轴积分偏航角 (deg) */
-
-    float pendulum_angle_deg; /* 根据安装轴向与零偏算出的有效摆杆倾角 (deg) */
-    float pendulum_gyro_dps;  /* 有效摆杆角速度 (deg/s) */
-    uint8_t calibrated;       /* 静止零偏校准完成标志 */
+    float pendulum_angle_deg; /* 减去 zero_angle_deg 后的有效摆杆倾角 (deg) */
+    float pendulum_gyro_dps;  /* 角度差分+低通滤波后的摆杆角速度 (deg/s) */
+    uint8_t in_deadzone;      /* 1=传感器处于两端约 15° 电气死区边缘 */
+    uint8_t calibrated;       /* 传感器就绪标志 */
 } attitude_state_t;
 
 typedef struct
@@ -169,7 +152,7 @@ typedef struct
     uint32_t buzzer_until_ms;        /* 蜂鸣器非阻塞响铃截止时间戳 */
     uint32_t led_blink_tick_ms;      /* LED 闪烁节拍时间戳 */
 
-    uint8_t imu_fault;               /* 1=MPU6050 通信异常 */
+    uint8_t sensor_fault;            /* 1=角度传感器 ADC 采集异常 */
     uint8_t flash_loaded;            /* 1=成功从 Flash 加载已保存参数 */
     uint8_t flash_saved_flag;        /* 最近一次保存 Flash 标志 */
 } system_status_t;

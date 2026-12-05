@@ -18,7 +18,6 @@ void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
 
 void hal_display_sensor(const attitude_state_t *att,
                         const pendulum_ctrl_state_t *ctrl,
-                        const track_state_t *trk,
-                        uint8_t mpu_addr);
+                        const track_state_t *trk);
 
 #endif /* __HAL_OLED_H__ */

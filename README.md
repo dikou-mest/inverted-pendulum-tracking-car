@@ -12,13 +12,13 @@
   - `app_system.c/.h`：系统初始化、声光提示、按键处理、OLED 刷新与蓝牙指令调度
 - `xinmeng/User/mw/`（中间层）：
   - `mw_interrupt.c/.h`：`TIM6` 5 ms（200 Hz）固定周期控制中断
-  - `mw_attitude.c/.h`：MPU6050 上电零偏校准与动态加速度门控互补滤波
+  - `mw_attitude.c/.h`：WDD35D4 角度采集、一阶低通平滑与差分角速度滤波
   - `mw_pendulum_ctrl.c/.h`：旋转倒立摆串级控制（外环倾角 PID + 水平臂位置 P → 内环 `TIM8` 速度闭环 PI）及底盘差速循迹控制
   - `mw_pid.c/.h`：通用限幅 PID 控制器
 - `xinmeng/User/hal/`（硬件抽象层）：
   - `hal_motor.c/.h`：TB6612 三路电机驱动（10 kHz PWM）
   - `hal_encoder.c/.h`：`TIM2` / `TIM4` / `TIM8` 正交编码器读取
-  - `hal_mpu6050.c/.h`：`I2C1` MPU6050 驱动（`0x69` / `0x68` 自动探测与总线恢复）
+  - `hal_angle.c/.h`：`ADC1_IN4 (PA4)` 轮趣 WDD35D4 角位移传感器过采样与去极值平均驱动
   - `hal_track.c/.h`：8 路数字灰度循迹、直角拐角与横线识别
   - `hal_oled.c/.h`：0.96 寸 SSD1306 软件 I2C 驱动与三页菜单显示
   - `hal_gpio.c/.h`：LED、低电平触发蜂鸣器、4 按键消抖扫描
@@ -32,7 +32,7 @@
 | 底盘左轮（A 路） | `PA6 (TIM3_CH1)`, `PE10 (AIN1)`, `PB2 (AIN2)`, `PE9 (STBY)` | 编码器 `TIM2 (PA0/PA1)` |
 | 底盘右轮（B 路） | `PE11 (TIM1_CH2)`, `PE14 (BIN1)`, `PE15 (BIN2)`, `PE9 (STBY)` | 编码器 `TIM4 (PD12/PD13)` |
 | 倒立摆电机 | `PE13 (TIM1_CH3)`, `PD10 (AIN1)`, `PD9 (AIN2)`, `PD11 (STBY)` | 编码器 `TIM8 (PC6/PC7)` |
-| MPU6050 | `PB8 (I2C1_SCL)`, `PB9 (I2C1_SDA)` | 过导电滑环装于摆杆 |
+| 摆杆角位移传感器 | `PA4 (ADC1_IN4)` + `3.3V / GND` | 轮趣 WDD35D4（12 位 ADC，345° 有效行程） |
 | 0.96 寸 OLED | `PB11 (SCL)`, `PB13 (SDA)` | 软件 I2C，`SSD1306 (0x78)` |
 | 8 路数字循迹 | `PB5, PB4, PB3, PD7, PD2, PD0, PC11, PA8` | 从左到右排列，黑线高电平 |
 | 独立按键 | `PC0 (KEY1)`, `PC1 (KEY2)`, `PC2 (KEY3)`, `PC3 (KEY4)` | 上拉输入，低电平有效 |

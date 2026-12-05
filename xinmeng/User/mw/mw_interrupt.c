@@ -41,19 +41,19 @@ void TIM6_IRQHandler(void)
 
 void PIT_5ms_Callback(void)
 {
-    static uint16_t s_imu_retry_cnt = 0U;
+    static uint16_t s_sensor_retry_cnt = 0U;
     g_sys_status.ctrl_isr_cnt++;
 
     /* 1. 按键消抖扫描 */
     hal_key_scan_5ms();
 
-    /* 2. 读取 MPU6050 并进行固定 5ms 步长的姿态解算（故障时降频重试，避免每 5ms 阻塞超时） */
-    if (!g_sys_status.imu_fault || (++s_imu_retry_cnt >= 100U))
+    /* 2. 固定 5ms 读取 WDD35D4 角度传感器并差分滤波更新摆杆倾角与角速度 */
+    if (!g_sys_status.sensor_fault || (++s_sensor_retry_cnt >= 100U))
     {
-        s_imu_retry_cnt = 0U;
+        s_sensor_retry_cnt = 0U;
         if (mw_attitude_update_5ms(&g_attitude, &g_ctrl_params) != 0)
         {
-            g_sys_status.imu_fault = 1U;
+            g_sys_status.sensor_fault = 1U;
             if (g_sys_status.state == SYS_STATE_RUNNING)
             {
                 g_sys_status.state = SYS_STATE_ERROR;
@@ -61,7 +61,7 @@ void PIT_5ms_Callback(void)
         }
         else
         {
-            g_sys_status.imu_fault = 0U;
+            g_sys_status.sensor_fault = 0U;
         }
     }
 

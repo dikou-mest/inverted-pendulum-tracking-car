@@ -4,7 +4,7 @@
 #include "hal_flash.h"
 #include "hal_gpio.h"
 #include "hal_motor.h"
-#include "hal_mpu6050.h"
+#include "hal_angle.h"
 #include "hal_oled.h"
 #include "hal_track.h"
 #include "hal_uart.h"
@@ -107,7 +107,7 @@ static void adjust_selected_param(int8_t dir, uint8_t coarse)
 
 uint8_t system_request_start(void)
 {
-    if (g_sys_status.imu_fault)
+    if (g_sys_status.sensor_fault || g_attitude.in_deadzone)
     {
         trigger_beep_ms(PROMPT_BEEP_SHORT_MS);
         return 0U;
@@ -286,7 +286,7 @@ void system_init(void)
     g_sys_status.screen_mode = SCREEN_MODE_HOME;
     s_last_observed_state = SYS_STATE_INIT;
 
-    /* 提升 SysTick 优先级高于 TIM6(2)，确保 TIM6 内 I2C 超时计时正常工作 */
+    /* 提升 SysTick 优先级高于 TIM6(2)，确保 TIM6 内 ADC 超时计时正常工作 */
     HAL_NVIC_SetPriority(SysTick_IRQn, 0U, 0U);
 
     load_default_params(&g_ctrl_params);
@@ -303,30 +303,31 @@ void system_init(void)
     mw_pendulum_ctrl_init(&g_ctrl_state);
 
     hal_oled_show_line(0U, "XM19 InvertedCar");
-    hal_oled_show_line(2U, "Init MPU6050...");
+    hal_oled_show_line(2U, "Init WDD35D4...");
 
-    if (hal_mpu6050_init() == 0)
+    if (hal_angle_init() == 0)
     {
-        hal_oled_show_line(3U, "Keep Rod Still...");
-        if (mw_attitude_calibrate(&g_attitude) == 0)
+        hal_oled_show_line(3U, "Check PA4 ADC1...");
+        if (mw_attitude_calibrate(&g_attitude) == 0 &&
+            mw_attitude_update_5ms(&g_attitude, &g_ctrl_params) == 0)
         {
-            g_sys_status.imu_fault = 0U;
+            g_sys_status.sensor_fault = 0U;
             g_sys_status.state = SYS_STATE_READY;
         }
         else
         {
-            g_sys_status.imu_fault = 1U;
+            g_sys_status.sensor_fault = 1U;
             g_sys_status.state = SYS_STATE_ERROR;
         }
     }
     else
     {
-        g_sys_status.imu_fault = 1U;
+        g_sys_status.sensor_fault = 1U;
         g_sys_status.state = SYS_STATE_ERROR;
     }
 
     hal_oled_clear();
-    trigger_beep_ms(g_sys_status.imu_fault ? PROMPT_STOP_MS : PROMPT_START_MS);
+    trigger_beep_ms(g_sys_status.sensor_fault ? PROMPT_STOP_MS : PROMPT_START_MS);
     s_last_observed_state = g_sys_status.state;
 
     /* 启动 5ms 固定周期控制中断 (TIM6) */
@@ -355,7 +356,7 @@ void system_update(void)
             hal_display_params(&g_sys_status, &g_ctrl_params);
             break;
         case SCREEN_MODE_SENSOR:
-            hal_display_sensor(&g_attitude, &g_ctrl_state, &g_track, hal_mpu6050_get_addr());
+            hal_display_sensor(&g_attitude, &g_ctrl_state, &g_track);
             break;
         default:
             break;

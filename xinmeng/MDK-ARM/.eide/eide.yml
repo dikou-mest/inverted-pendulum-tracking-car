@@ -22,6 +22,7 @@ virtualFolder:
               files:
                 - path: ../Core/Src/main.c
                 - path: ../Core/Src/gpio.c
+                - path: ../Core/Src/adc.c
                 - path: ../Core/Src/i2c.c
                 - path: ../Core/Src/tim.c
                 - path: ../Core/Src/usart.c
@@ -45,7 +46,7 @@ virtualFolder:
                 - path: ../User/hal/hal_flash.c
                 - path: ../User/hal/hal_gpio.c
                 - path: ../User/hal/hal_motor.c
-                - path: ../User/hal/hal_mpu6050.c
+                - path: ../User/hal/hal_angle.c
                 - path: ../User/hal/hal_oled.c
                 - path: ../User/hal/hal_track.c
                 - path: ../User/hal/hal_uart.c
@@ -56,6 +57,8 @@ virtualFolder:
         - name: STM32F1xx_HAL_Driver
           files:
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_gpio_ex.c
+            - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc.c
+            - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc_ex.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal.c
             - path: ../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc.c

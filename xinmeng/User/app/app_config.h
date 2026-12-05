@@ -125,20 +125,28 @@
 #define OLED_SDA_PIN                GPIO_PIN_13
 #define OLED_I2C_ADDR               0x78U   /* 0x3C << 1 */
 
-/* ============================= MPU6050 (硬件 I2C1: PB8/PB9) ============================= */
-/* 原理图第7脚(AD0)接 3.3V -> 0x69; 驱动会优先探测 0x69, 失败时自动回退探测 0x68 */
-#define MPU6050_ADDR_PRIMARY        (0x69U << 1)
-#define MPU6050_ADDR_ALT            (0x68U << 1)
-#define MPU6050_I2C_TIMEOUT_MS      3U
-#define MPU6050_I2C_FAST_400K       0       /* 0: 保持100kHz; 1: 启用400kHz快速模式 */
+/* ============================= WDD35D4 摆杆角位移传感器 (PA4 / ADC1_IN4) ============================= */
+#define ANGLE_ADC_HANDLE            hadc1
+#define ANGLE_ADC_CHANNEL           ADC_CHANNEL_4
+#define ANGLE_ADC_SAMPLETIME        ADC_SAMPLETIME_55CYCLES_5
+#define ANGLE_ADC_SAMPLE_CNT        12U     /* 单周期采 12 次，去最大/最小值后取均值 */
+#define ANGLE_ADC_TIMEOUT_MS        2U
+#define ANGLE_ADC_VREF              3.3f
+#define ANGLE_ADC_MAX_COUNTS        4095.0f
+#define ANGLE_ADC_CENTER_VAL        2047.5f /* 12 位 ADC 中点对应竖直参考基准 */
 
-/* 摆杆倾角轴向与极性配置（待实车装调后按实际物理朝向修改） */
-/* 0: 使用 Pitch (绕Y轴), 1: 使用 Roll (绕X轴) */
-#define PENDULUM_ANGLE_AXIS         0
-/* 倾角符号: 应保证摆杆向前倾倒时 pendulum_angle_deg 为正，且直立环给出前进(+)驱动 */
+/* WDD35D4 有效电气转角与死区保护 */
+#define WDD35D4_ELECTRICAL_DEG      345.0f  /* 理论有效电气转角 345° ± 2° */
+#define ANGLE_ADC_DEAD_LOW          25U     /* 接近 0V 电气死区边缘阈值 */
+#define ANGLE_ADC_DEAD_HIGH         4070U   /* 接近 3.3V 电气死区边缘阈值 */
+
+/* 倾角极性、两点标定微调系数与一阶低通滤波参数 */
+/* 倾角符号: 应保证摆杆向正向倾倒时 pendulum_angle_deg 为正，且直立环给出同向纠正驱动 */
 #define PENDULUM_ANGLE_SIGN         (1.0f)
-/* 互补滤波 / 卡尔曼融合权重 (加速度权重, 0.01~0.05) */
-#define ATTITUDE_ACC_ALPHA          0.02f
+/* 增益微调系数: 默认 1.0f；若用 -30°/+30° 标准角度实测标定，可微调此系数 */
+#define WDD35D4_GAIN_CORR           (1.0f)
+#define ANGLE_LPF_ALPHA             0.75f   /* 角度轻度平滑权重 (0~1, 越大延迟越小) */
+#define GYRO_LPF_ALPHA              0.28f   /* 差分角速度低通滤波权重 (抑制高频毛刺) */
 /* 静态倾角保护限值 (deg)：基本测试范围 -30°~+30°，运行中超过 38° 判定为失稳倾倒 */
 #define PENDULUM_FALL_ANGLE_DEG     38.0f
 #define STATIC_ANGLE_DISPLAY_LIMIT  30.0f
