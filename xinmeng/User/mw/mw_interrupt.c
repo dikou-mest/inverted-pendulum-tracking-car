@@ -1,7 +1,7 @@
 /**
  * @file    mw_interrupt.c
- * @brief   TIM6 硬件定时中断配置与 5ms (200Hz) 实时控制主节拍调度
- * @note    所有硬实时闭环控制都在 TIM6_IRQHandler -> PIT_5ms_Callback 中执行，
+ * @brief   基于 CubeMX 生成的 htim6/TIM6_IRQHandler 实现 5ms (200Hz) 实时控制调度
+ * @note    所有硬实时闭环控制都在 TIM6 更新中断回调 -> PIT_5ms_Callback 中执行，
  *          确保采样时间间隔 ∆t = 0.005s 严格稳定，不受主循环 OLED 软件 I2C 刷新耗时影响。
  */
 #include "mw_interrupt.h"
@@ -11,44 +11,39 @@
 #include "hal_track.h"
 #include "mw_attitude.h"
 #include "mw_pendulum_ctrl.h"
-
-static TIM_HandleTypeDef s_htim6;
+#include "tim.h"
 
 /**
- * @brief 配置并使能 TIM6 5ms 周期更新中断
- * @note  APB1 定时器倍频后时钟为 72MHz：
- *        预分频 7199 (+1=7200) -> 计数频率 10kHz (0.1ms/tick)；
- *        重装载值 5*10 - 1 = 49 -> 恰好 5.0ms 产生一次更新中断。
+ * @brief 校准 CubeMX 生成的 htim6 周期为 CTRL_PERIOD_MS (5ms)、调整 NVIC 优先级并启动中断
+ * @note  CubeMX MX_TIM6_Init() 默认 Period=65535 (如 Prescaler=719 时约 655ms 才触发一次)，
+ *        且 TIM6_IRQn 默认优先级为 0（会与 SysTick 同级导致中断内延时/超时检测受阻），
+ *        因此此处根据当前 Prescaler 自动重算 5ms ARR 并设为优先级 2 后再启动计数中断。
  */
 void mw_interrupt_init(void)
 {
-    __HAL_RCC_TIM6_CLK_ENABLE();
-
-    s_htim6.Instance = TIM6;
-    s_htim6.Init.Prescaler = 7199U;
-    s_htim6.Init.CounterMode = TIM_COUNTERMODE_UP;
-    s_htim6.Init.Period = (CTRL_PERIOD_MS * 10U) - 1U;
-    s_htim6.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
-    if (HAL_TIM_Base_Init(&s_htim6) != HAL_OK)
+    uint32_t tim_tick_hz = SystemCoreClock / (htim6.Init.Prescaler + 1U);
+    uint32_t arr = (tim_tick_hz * CTRL_PERIOD_MS) / 1000U;
+    if (arr > 0U)
     {
-        Error_Handler();
+        arr -= 1U;
     }
 
-    HAL_NVIC_SetPriority(TIM6_IRQn, 2U, 0U);
-    HAL_NVIC_EnableIRQ(TIM6_IRQn);
+    __HAL_TIM_SET_AUTORELOAD(&htim6, arr);
+    HAL_TIM_GenerateEvent(&htim6, TIM_EVENTSOURCE_UPDATE);
+    __HAL_TIM_CLEAR_FLAG(&htim6, TIM_FLAG_UPDATE);
 
-    HAL_TIM_Base_Start_IT(&s_htim6);
+    /* 保持抢占优先级低于 SysTick(0) 与 USART2(0)，防止 5ms 中断内阻断滴答计时或丢串口字节 */
+    HAL_NVIC_SetPriority(TIM6_IRQn, 2U, 0U);
+    HAL_TIM_Base_Start_IT(&htim6);
 }
 
 /**
- * @brief TIM6 中断服务函数（链接启动文件中的 TIM6_IRQHandler 弱符号）
+ * @brief HAL 定时器周期溢出回调（由 Core/Src/stm32f1xx_it.c 中 TIM6_IRQHandler 触发）
  */
-void TIM6_IRQHandler(void)
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (__HAL_TIM_GET_FLAG(&s_htim6, TIM_FLAG_UPDATE) != RESET &&
-        __HAL_TIM_GET_IT_SOURCE(&s_htim6, TIM_IT_UPDATE) != RESET)
+    if (htim->Instance == TIM6)
     {
-        __HAL_TIM_CLEAR_IT(&s_htim6, TIM_IT_UPDATE);
         PIT_5ms_Callback();
     }
 }

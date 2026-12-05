@@ -7,22 +7,11 @@
 #include "app_config.h"
 
 /**
- * @brief 配置 ADC1 通道采样时间并启动 STM32F1 内部偏移自校准
+ * @brief 对 CubeMX 已配置的 ADC1 (PA4, 55.5 Cycles) 执行片上零点自校准并做初次采样子检
  */
 int8_t hal_angle_init(void)
 {
-    /* 覆盖 CubeMX 默认的 1.5 周期，改为 55.5 周期以匹配 5kΩ 电位器内阻 */
-    ADC_ChannelConfTypeDef sConfig = { 0 };
-    sConfig.Channel = ANGLE_ADC_CHANNEL;
-    sConfig.Rank = ADC_REGULAR_RANK_1;
-    sConfig.SamplingTime = ANGLE_ADC_SAMPLETIME;
-
-    if (HAL_ADC_ConfigChannel(&ANGLE_ADC_HANDLE, &sConfig) != HAL_OK)
-    {
-        return -1;
-    }
-
-    /* 执行 F1 片上 ADC 零点自校准 */
+    /* 执行 F1 片上 ADC 偏移自校准 */
     if (HAL_ADCEx_Calibration_Start(&ANGLE_ADC_HANDLE) != HAL_OK)
     {
         return -1;

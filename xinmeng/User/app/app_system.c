@@ -339,7 +339,6 @@ void system_init(void)
     hal_gpio_init();
     hal_motor_init();
     hal_encoder_init();
-    hal_track_init();
     hal_oled_init();
     hal_uart_init();
 

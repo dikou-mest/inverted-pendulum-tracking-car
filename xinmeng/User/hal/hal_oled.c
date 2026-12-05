@@ -183,18 +183,10 @@ static void oled_set_pos(uint8_t x, uint8_t page)
 }
 
 /**
- * @brief 初始化软件 I2C 引脚并发送 SSD1306 128×64 初始化指令序列
+ * @brief 确保软件 I2C 总线空闲高电平并发送 SSD1306 128×64 初始化指令序列（PB11/PB13 引脚已由 MX_GPIO_Init 初始化）
  */
 void hal_oled_init(void)
 {
-    GPIO_InitTypeDef gpio = { 0 };
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-    gpio.Pin = OLED_SCL_PIN | OLED_SDA_PIN;
-    gpio.Mode = GPIO_MODE_OUTPUT_PP;
-    gpio.Pull = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(OLED_SCL_PORT, &gpio);
-
     oled_scl(1U);
     oled_sda(1U);
     HAL_Delay(50U);

@@ -8,11 +8,6 @@
 #include "common_typedef.h"
 
 /**
- * @brief 初始化 8 路循迹 GPIO 输入端口
- */
-void hal_track_init(void);
-
-/**
  * @brief 读取 8 路数字传感器的当前状态，并计算加权偏差、丢线保持、直角弯及横线标志
  */
 void hal_track_update(track_state_t *out);

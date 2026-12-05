@@ -99,6 +99,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_TIM8_Init();
   MX_ADC1_Init();
+  MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
   system_init();
   /* USER CODE END 2 */

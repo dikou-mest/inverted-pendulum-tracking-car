@@ -99,40 +99,12 @@ static void motor_config_pwm_timer(TIM_HandleTypeDef *htim, uint32_t channel)
 }
 
 /**
- * @brief 补全 TIM1_CH3 (PE13) 完全重映射与复用推挽输出配置
- * @note  CubeMX 中仅勾选 TIM1_CH3 而未在引脚图中绑定 PE13，此处显式配置 AF_PP 与 PWM1 通道
- */
-static void motor_init_pendulum_tim1_ch3(void)
-{
-    GPIO_InitTypeDef gpio = { 0 };
-    TIM_OC_InitTypeDef oc = { 0 };
-
-    __HAL_RCC_GPIOE_CLK_ENABLE();
-    __HAL_RCC_AFIO_CLK_ENABLE();
-    __HAL_AFIO_REMAP_TIM1_ENABLE();
-
-    gpio.Pin = MOTOR_P_PWM_PIN;
-    gpio.Mode = GPIO_MODE_AF_PP;
-    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(MOTOR_P_PWM_PORT, &gpio);
-
-    oc.OCMode = TIM_OCMODE_PWM1;
-    oc.Pulse = 0U;
-    oc.OCPolarity = TIM_OCPOLARITY_HIGH;
-    oc.OCNPolarity = TIM_OCNPOLARITY_HIGH;
-    oc.OCFastMode = TIM_OCFAST_DISABLE;
-    oc.OCIdleState = TIM_OCIDLESTATE_RESET;
-    oc.OCNIdleState = TIM_OCNIDLESTATE_RESET;
-    HAL_TIM_PWM_ConfigChannel(&MOTOR_P_TIM_HANDLE, &oc, MOTOR_P_TIM_CHANNEL);
-}
-
-/**
- * @brief 初始化全部三路电机 PWM 通道，使能驱动芯片 STBY 并清零初始输出
+ * @brief 初始化全部三路电机 PWM 频率 (10kHz)、使能驱动芯片 STBY 并清零初始输出
+ * @note  PE13 (TIM1_CH3)、PE11 (TIM1_CH2)、PA6 (TIM3_CH1) 的复用引脚与 OC 通道已由 MX_TIMx_Init 配置，
+ *        此处统一改写 PSC/ARR 为 10kHz 载波并启动 PWM 输出。
  */
 void hal_motor_init(void)
 {
-    motor_init_pendulum_tim1_ch3();
-
     motor_config_pwm_timer(s_motor_left.htim, s_motor_left.channel);
     motor_config_pwm_timer(s_motor_right.htim, s_motor_right.channel);
     motor_config_pwm_timer(s_motor_pendulum.htim, s_motor_pendulum.channel);

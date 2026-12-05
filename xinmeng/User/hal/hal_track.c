@@ -33,20 +33,7 @@ static const float s_track_weights[TRACK_SENSOR_NUM] = {
 };
 
 /**
- * @brief 补齐 PC11 输入模式初始化（其余 7 路已由 CubeMX 配置为浮空输入）
- */
-void hal_track_init(void)
-{
-    GPIO_InitTypeDef GPIO_InitStruct = { 0 };
-    __HAL_RCC_GPIOC_CLK_ENABLE();
-    GPIO_InitStruct.Pin = GPIO_PIN_11;
-    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
-}
-
-/**
- * @brief 采样 8 路电平并识别黑线偏差、横线及左右 90° 直角特征
+ * @brief 采样 8 路电平并识别黑线偏差、横线及左右 90° 直角特征（GPIO 引脚已由 CubeMX MX_GPIO_Init 统一初始化）
  */
 void hal_track_update(track_state_t *out)
 {

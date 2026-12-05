@@ -9,8 +9,8 @@
 #include <stdint.h>
 
 /**
- * @brief 初始化 WDD35D4 使用的 ADC1 通道（设置采样时间、执行片上校准并做一次验证读取）
- * @return 0=成功, -1=ADC 配置、校准或初次读取异常
+ * @brief 对 CubeMX 已配置好的 ADC1 (PA4, 55.5 Cycles) 执行片上校准并验证初次采样
+ * @return 0=成功, -1=ADC 校准或初次读取异常
  */
 int8_t hal_angle_init(void);
 

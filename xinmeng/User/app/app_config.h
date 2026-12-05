@@ -131,9 +131,8 @@
 #define OLED_I2C_ADDR               0x78U   /* SSD1306 7位地址 0x3C 左移1位后的写地址 */
 
 /* ============================= WDD35D4 摆杆角位移传感器 (PA4 / ADC1_IN4) ============================= */
+/* ADC1_IN4 (PA4) 与 55.5 Cycles 采样时间已由 Core/Src/adc.c MX_ADC1_Init 配置 */
 #define ANGLE_ADC_HANDLE            hadc1
-#define ANGLE_ADC_CHANNEL           ADC_CHANNEL_4
-#define ANGLE_ADC_SAMPLETIME        ADC_SAMPLETIME_55CYCLES_5 /* 电位器千欧级内阻需较长采样时间确保电容充满 */
 #define ANGLE_ADC_SAMPLE_CNT        12U     /* 单 5ms 周期连续采集 12 次，剔除最大/最小值后取平均 */
 #define ANGLE_ADC_TIMEOUT_MS        2U
 #define ANGLE_ADC_VREF              3.3f    /* ADC 参考电压 (传感器必须接板载 3.3V，严禁接 5V) */

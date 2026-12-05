@@ -8,7 +8,7 @@
 #include "common_typedef.h"
 
 /**
- * @brief 初始化软件 I2C 引脚、下发 SSD1306 初始化序列并清屏
+ * @brief 拉高软件 I2C 空闲电平、下发 SSD1306 初始化序列并清屏 (PB11/PB13 引脚由 MX_GPIO_Init 初始化)
  */
 void hal_oled_init(void);
 
