@@ -21,13 +21,13 @@
 #include <math.h>
 #include <string.h>
 
-system_status_t g_sys_status = { 0 };
-ctrl_params_t g_ctrl_params = { 0 };
-attitude_state_t g_attitude = { 0 };
-track_state_t g_track = { 0 };
-pendulum_ctrl_state_t g_ctrl_state = { 0 };
+system_status_t g_sys_status = { 0 };       /* 全局系统状态（主循环与 5ms 中断共用） */
+ctrl_params_t g_ctrl_params = { 0 };        /* 全局可调控制参数（支持 Flash 掉电存取） */
+attitude_state_t g_attitude = { 0 };        /* 全局 WDD35D4 角度/角速度采样状态 */
+track_state_t g_track = { 0 };              /* 全局 8 路循迹传感器状态 */
+pendulum_ctrl_state_t g_ctrl_state = { 0 }; /* 全局闭环控制观测量与输出 PWM 状态 */
 
-static sys_state_t s_last_observed_state = SYS_STATE_INIT;
+static sys_state_t s_last_observed_state = SYS_STATE_INIT; /* 上一次主循环观测到的状态，用于边沿蜂鸣提示 */
 
 /**
  * @brief 恢复所有控制参数为 app_config.h 中的出厂默认值
@@ -52,7 +52,7 @@ static void load_default_params(ctrl_params_t *p)
  */
 static void trigger_beep_ms(uint32_t duration_ms)
 {
-    uint32_t now = HAL_GetTick();
+    uint32_t now = HAL_GetTick(); /* 当前系统毫秒时间戳 */
     g_sys_status.buzzer_until_ms = now + duration_ms;
     hal_buzzer_set(1U);
 }
@@ -64,9 +64,9 @@ static void trigger_beep_ms(uint32_t duration_ms)
  */
 static void adjust_selected_param(int8_t dir, uint8_t coarse)
 {
-    float mul = coarse ? 5.0f : 1.0f;
-    float sign = (dir >= 0) ? 1.0f : -1.0f;
-    float factor = sign * mul;
+    float mul = coarse ? 5.0f : 1.0f;         /* 粗调倍率：5x 或 1x */
+    float sign = (dir >= 0) ? 1.0f : -1.0f;   /* 调整方向符号 */
+    float factor = sign * mul;                /* 综合步长倍率 */
 
     switch (g_sys_status.param_select_idx)
     {
@@ -267,7 +267,7 @@ static void handle_keys(void)
  */
 static void update_audio_visual_prompts(void)
 {
-    uint32_t now = g_sys_status.tick_ms;
+    uint32_t now = g_sys_status.tick_ms; /* 本拍主循环时间戳 */
 
     /* 状态边沿变化提示音 */
     if (g_sys_status.state != s_last_observed_state)
@@ -382,7 +382,7 @@ void system_init(void)
  */
 void system_update(void)
 {
-    static uint32_t s_last_oled_ms = 0U;
+    static uint32_t s_last_oled_ms = 0U; /* 上一次刷新 OLED 的时间戳 */
 
     g_sys_status.tick_ms = HAL_GetTick();
 

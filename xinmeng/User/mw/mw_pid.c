@@ -97,10 +97,10 @@ float pid_update(pid_controller_t *pid, float target, float current)
     }
 
     /* 一阶后向差分求误差变化率 */
-    float d_err = pid->error - pid->error_prev;
+    float d_err = pid->error - pid->error_prev; /* 误差一阶差分 */
     pid->error_prev = pid->error;
 
-    float out = pid->kp * pid->error + pid->ki * pid->error_sum + pid->kd * d_err;
+    float out = pid->kp * pid->error + pid->ki * pid->error_sum + pid->kd * d_err; /* 未限幅 PID 原始输出 */
     if (out > pid->output_max)
     {
         out = pid->output_max;

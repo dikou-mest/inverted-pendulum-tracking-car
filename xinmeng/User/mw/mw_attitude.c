@@ -53,13 +53,13 @@ void mw_attitude_init(attitude_state_t *att)
  */
 int8_t mw_attitude_calibrate(attitude_state_t *att)
 {
-    const uint16_t sample_cnt = 20U;
-    uint32_t adc_sum = 0U;
-    uint16_t ok_cnt = 0U;
+    const uint16_t sample_cnt = 20U; /* 上电初检采样总次数 */
+    uint32_t adc_sum = 0U;           /* 有效采样 ADC 累加和 */
+    uint16_t ok_cnt = 0U;            /* 成功读到的采样次数 */
 
     for (uint16_t i = 0U; i < sample_cnt; i++)
     {
-        uint16_t adc_val = 0U;
+        uint16_t adc_val = 0U; /* 单次均值 ADC 读取结果 */
         if (hal_angle_read_raw_avg(&adc_val) == 0)
         {
             adc_sum += adc_val;
@@ -73,7 +73,7 @@ int8_t mw_attitude_calibrate(attitude_state_t *att)
         return -1;
     }
 
-    uint16_t adc_mean = (uint16_t)(adc_sum / ok_cnt);
+    uint16_t adc_mean = (uint16_t)(adc_sum / ok_cnt); /* 初始基准均值 ADC */
     s_raw_deg = hal_angle_adc_to_deg(adc_mean);
     s_prev_deg = s_raw_deg;
     s_rate_dps = 0.0f;
@@ -103,13 +103,13 @@ int8_t mw_attitude_update_5ms(attitude_state_t *att, const ctrl_params_t *params
         return -1;
     }
 
-    uint16_t adc_avg = 0U;
+    uint16_t adc_avg = 0U; /* 本周期去极值平均后的 12 位 ADC 值 */
     if (hal_angle_read_raw_avg(&adc_avg) != 0)
     {
         return -1;
     }
 
-    float raw_deg_instant = hal_angle_adc_to_deg(adc_avg);
+    float raw_deg_instant = hal_angle_adc_to_deg(adc_avg); /* 当前瞬间未滤波的机械角 (deg) */
     att->raw_adc = adc_avg;
     att->raw_voltage = hal_angle_adc_to_voltage(adc_avg);
     att->in_deadzone = hal_angle_is_deadzone(adc_avg);
@@ -127,7 +127,7 @@ int8_t mw_attitude_update_5ms(attitude_state_t *att, const ctrl_params_t *params
         s_raw_deg = ANGLE_LPF_ALPHA * raw_deg_instant + (1.0f - ANGLE_LPF_ALPHA) * s_raw_deg;
 
         /* 固定步长差分 (除以 0.005s) 得到瞬时角速度，再经低通供直立环 D 项使用 */
-        float inst_rate_dps = (s_raw_deg - s_prev_deg) / CTRL_DT_S;
+        float inst_rate_dps = (s_raw_deg - s_prev_deg) / CTRL_DT_S; /* 瞬时差分角速度 (deg/s) */
         s_prev_deg = s_raw_deg;
         s_rate_dps = GYRO_LPF_ALPHA * inst_rate_dps + (1.0f - GYRO_LPF_ALPHA) * s_rate_dps;
     }

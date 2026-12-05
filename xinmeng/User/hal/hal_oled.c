@@ -191,7 +191,7 @@ void hal_oled_init(void)
     oled_sda(1U);
     HAL_Delay(50U);
 
-    static const uint8_t init_cmds[] = {
+    static const uint8_t init_cmds[] = { /* SSD1306 128x64 上电初始化命令序列 */
         0xAEU,       /* Display OFF */
         0xD5U, 0x80U,/* Display clock divide ratio */
         0xA8U, 0x3FU,/* Multiplex ratio = 64 */
@@ -241,8 +241,8 @@ void hal_oled_show_line(uint8_t page, const char *str)
         return;
     }
 
-    char buf[22];
-    size_t len = strlen(str);
+    char buf[22];             /* 固定补齐 21 字符的显示行缓存 */
+    size_t len = strlen(str); /* 输入字符串实际长度 */
     for (uint8_t i = 0; i < 21U; i++)
     {
         buf[i] = (i < len) ? str[i] : ' ';
@@ -256,12 +256,12 @@ void hal_oled_show_line(uint8_t page, const char *str)
 
     for (uint8_t c = 0; c < 21U; c++)
     {
-        uint8_t ch = (uint8_t)buf[c];
+        uint8_t ch = (uint8_t)buf[c]; /* 当前 ASCII 字符 */
         if (ch < 0x20U || ch > 0x7EU)
         {
             ch = '?';
         }
-        const uint8_t *glyph = s_font6x8[ch - 0x20U];
+        const uint8_t *glyph = s_font6x8[ch - 0x20U]; /* 指向 6x8 字模首字节 */
         for (uint8_t col = 0; col < 6U; col++)
         {
             oled_i2c_write_byte(glyph[col]);
@@ -312,12 +312,12 @@ void hal_display_home(const system_status_t *sys,
                       const track_state_t *trk,
                       const ctrl_params_t *params)
 {
-    char line[24];
-    char trk_str[10];
+    char line[24];      /* OLED 单行文本格式化缓冲 (6x8 每行至多 21 字符) */
+    char trk_str[10];   /* 8 路循迹状态 "10110000" 字符串 */
     format_track_bits(trk->bits, trk_str);
 
-    const char *mode_str = (sys->run_mode == RUN_MODE_BALANCE) ? "BAL" : "TRK";
-    const char *fault_str = sys->sensor_fault ? "ADC!" : (att->in_deadzone ? "DZ!" : "OK");
+    const char *mode_str = (sys->run_mode == RUN_MODE_BALANCE) ? "BAL" : "TRK";          /* 当前运行模式简写 */
+    const char *fault_str = sys->sensor_fault ? "ADC!" : (att->in_deadzone ? "DZ!" : "OK"); /* 传感器健康标识 */
     snprintf(line, sizeof(line), "%s ST:%-5s %s",
              mode_str, state_to_str(sys->state), fault_str);
     hal_oled_show_line(0U, line);
@@ -349,9 +349,9 @@ void hal_display_home(const system_status_t *sys,
  */
 void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
 {
-    char line[24];
-    uint8_t idx = sys->param_select_idx;
-    const char *mode_str = (sys->run_mode == RUN_MODE_BALANCE) ? "BAL" : "TRK";
+    char line[24];                                                               /* OLED 单行格式化缓冲 */
+    uint8_t idx = sys->param_select_idx;                                         /* 当前光标选中的参数序号 (0~11) */
+    const char *mode_str = (sys->run_mode == RUN_MODE_BALANCE) ? "BAL" : "TRK";  /* 当前运行模式简写 */
 
     snprintf(line, sizeof(line), "PAR[%2u/12] %s", (unsigned)(idx + 1U), state_to_str(sys->state));
     hal_oled_show_line(0U, line);
@@ -396,8 +396,8 @@ void hal_display_sensor(const attitude_state_t *att,
                         const pendulum_ctrl_state_t *ctrl,
                         const track_state_t *trk)
 {
-    char line[24];
-    char trk_str[10];
+    char line[24];    /* OLED 单行文本缓冲 */
+    char trk_str[10]; /* 8 路循迹二进制字符串 */
     format_track_bits(trk->bits, trk_str);
 
     hal_oled_show_line(0U, "SENSOR WDD35D4 (PA4)");

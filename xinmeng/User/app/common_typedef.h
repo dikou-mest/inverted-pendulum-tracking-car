@@ -113,20 +113,20 @@ typedef struct
  */
 typedef struct
 {
-    float kp;
-    float ki;
-    float kd;
+    float kp;               /* 比例系数 */
+    float ki;               /* 积分系数 */
+    float kd;               /* 微分系数 */
 
-    float target;
-    float current;
-    float error;
-    float error_prev;
-    float error_sum;
-    float integral_limit;
+    float target;           /* 期望目标值 */
+    float current;          /* 当前反馈值 */
+    float error;            /* 本次误差 (target - current) */
+    float error_prev;       /* 上次误差（用于计算微分增量） */
+    float error_sum;        /* 误差积分累积和 */
+    float integral_limit;   /* 积分抗饱和绝对值上限 */
 
-    float output;
-    float output_max;
-    float output_min;
+    float output;           /* 本次限幅后的控制输出 */
+    float output_max;       /* 输出上限 */
+    float output_min;       /* 输出下限 */
 } pid_controller_t;
 
 /**

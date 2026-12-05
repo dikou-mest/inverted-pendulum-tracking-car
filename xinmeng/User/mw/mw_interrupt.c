@@ -21,8 +21,8 @@
  */
 void mw_interrupt_init(void)
 {
-    uint32_t tim_tick_hz = SystemCoreClock / (htim6.Init.Prescaler + 1U);
-    uint32_t arr = (tim_tick_hz * CTRL_PERIOD_MS) / 1000U;
+    uint32_t tim_tick_hz = SystemCoreClock / (htim6.Init.Prescaler + 1U); /* TIM6 实际计数时钟频率 (Hz) */
+    uint32_t arr = (tim_tick_hz * CTRL_PERIOD_MS) / 1000U;                /* 目标定时周期对应的计数值 */
     if (arr > 0U)
     {
         arr -= 1U;
@@ -53,7 +53,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
  */
 void PIT_5ms_Callback(void)
 {
-    static uint16_t s_sensor_retry_cnt = 0U;
+    static uint16_t s_sensor_retry_cnt = 0U; /* 传感器异常时的降频重试节拍计数器 */
     g_sys_status.ctrl_isr_cnt++;
 
     /* 1. 按键硬件消抖与短/长按计时扫描 */

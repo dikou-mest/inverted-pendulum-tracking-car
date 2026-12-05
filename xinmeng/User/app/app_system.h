@@ -8,11 +8,11 @@
 #include "common_typedef.h"
 #include "main.h"
 
-extern system_status_t g_sys_status;
-extern ctrl_params_t g_ctrl_params;
-extern attitude_state_t g_attitude;
-extern track_state_t g_track;
-extern pendulum_ctrl_state_t g_ctrl_state;
+extern system_status_t g_sys_status;        /* 系统状态、模式、滴答计时及故障标志 */
+extern ctrl_params_t g_ctrl_params;         /* PID、零点与巡航跑道可调参数 */
+extern attitude_state_t g_attitude;         /* WDD35D4 摆杆角度、电压与差分角速度 */
+extern track_state_t g_track;               /* 8 路灰度循迹采集与直角特征状态 */
+extern pendulum_ctrl_state_t g_ctrl_state;  /* 编码器测速、里程计与各环 PWM 输出状态 */
 
 /**
  * @brief 系统总初始化（加载 Flash 参数、外设初始化、启动 TIM6 5ms 控制中断）

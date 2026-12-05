@@ -11,8 +11,8 @@
 
 typedef struct
 {
-    GPIO_TypeDef *port;
-    uint16_t pin;
+    GPIO_TypeDef *port; /* 循迹传感器 GPIO 端口 */
+    uint16_t pin;       /* 循迹传感器 GPIO 引脚 */
 } track_pin_t;
 
 /* 从左到右依次对应 bit7 -> bit0 */
@@ -42,9 +42,9 @@ void hal_track_update(track_state_t *out)
         return;
     }
 
-    uint8_t bits = 0U;
-    uint8_t count = 0U;
-    float weighted_sum = 0.0f;
+    uint8_t bits = 0U;          /* 8 路压缩位图 (bit7 最左 .. bit0 最右) */
+    uint8_t count = 0U;         /* 压线传感器总计数 */
+    float weighted_sum = 0.0f;  /* 命中传感器权重总和 */
 
     for (uint8_t i = 0; i < TRACK_SENSOR_NUM; i++)
     {
@@ -65,8 +65,8 @@ void hal_track_update(track_state_t *out)
     /* 识别 90° 直角弯特征：
      * - 左直角：左半区至少 3 路且最左端(bit7)压线，同时最右端(bit0)为空白；
      * - 右直角：右半区至少 3 路且最右端(bit0)压线，同时最左端(bit7)为空白。 */
-    uint8_t left_cnt = ((bits >> 7U) & 1U) + ((bits >> 6U) & 1U) + ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U);
-    uint8_t right_cnt = ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U) + ((bits >> 1U) & 1U) + (bits & 1U);
+    uint8_t left_cnt = ((bits >> 7U) & 1U) + ((bits >> 6U) & 1U) + ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U);  /* 左半边 4 路压线数 */
+    uint8_t right_cnt = ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U) + ((bits >> 1U) & 1U) + (bits & 1U);          /* 右半边 4 路压线数 */
 
     if (count >= CORNER_DETECT_MIN_BITS && count <= 6U &&
         left_cnt >= CORNER_DETECT_MIN_BITS && (bits & 0x01U) == 0U && (bits & 0x80U))

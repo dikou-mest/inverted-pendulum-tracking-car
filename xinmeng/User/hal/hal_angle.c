@@ -17,7 +17,7 @@ int8_t hal_angle_init(void)
         return -1;
     }
 
-    uint16_t test_adc = 0U;
+    uint16_t test_adc = 0U; /* 初始化自检读取的临时 ADC 值 */
     return hal_angle_read_raw_avg(&test_adc);
 }
 
@@ -32,9 +32,9 @@ int8_t hal_angle_read_raw_avg(uint16_t *adc_avg)
         return -1;
     }
 
-    uint32_t sum = 0U;
-    uint16_t min_val = 4095U;
-    uint16_t max_val = 0U;
+    uint32_t sum = 0U;      /* 多次采样码值累加和 */
+    uint16_t min_val = 4095U;/* 本轮采样最小值（用于去极值） */
+    uint16_t max_val = 0U;   /* 本轮采样最大值（用于去极值） */
 
     for (uint8_t i = 0U; i < ANGLE_ADC_SAMPLE_CNT; i++)
     {
@@ -50,7 +50,7 @@ int8_t hal_angle_read_raw_avg(uint16_t *adc_avg)
             return -1;
         }
 
-        uint16_t val = (uint16_t)(HAL_ADC_GetValue(&ANGLE_ADC_HANDLE) & 0x0FFFU);
+        uint16_t val = (uint16_t)(HAL_ADC_GetValue(&ANGLE_ADC_HANDLE) & 0x0FFFU); /* 单次 12 位转换结果 */
         sum += val;
         if (val < min_val)
         {
@@ -90,7 +90,7 @@ float hal_angle_adc_to_voltage(uint16_t adc_val)
  */
 float hal_angle_adc_to_deg(uint16_t adc_val)
 {
-    float scale = (WDD35D4_ELECTRICAL_DEG / ANGLE_ADC_MAX_COUNTS) * WDD35D4_GAIN_CORR;
+    float scale = (WDD35D4_ELECTRICAL_DEG / ANGLE_ADC_MAX_COUNTS) * WDD35D4_GAIN_CORR; /* 每 LSB 对应的角度刻度系数 */
     return ((float)adc_val - ANGLE_ADC_CENTER_VAL) * scale * PENDULUM_ANGLE_SIGN;
 }
 

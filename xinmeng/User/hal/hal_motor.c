@@ -12,30 +12,30 @@
 
 typedef struct
 {
-    TIM_HandleTypeDef *htim;
-    uint32_t channel;
-    GPIO_TypeDef *in1_port;
-    uint16_t in1_pin;
-    GPIO_TypeDef *in2_port;
-    uint16_t in2_pin;
-    int8_t dir_sign;
+    TIM_HandleTypeDef *htim; /* PWM 输出定时器句柄 */
+    uint32_t channel;        /* 定时器输出通道 */
+    GPIO_TypeDef *in1_port;  /* 方向控制 IN1 端口 */
+    uint16_t in1_pin;        /* 方向控制 IN1 引脚 */
+    GPIO_TypeDef *in2_port;  /* 方向控制 IN2 端口 */
+    uint16_t in2_pin;        /* 方向控制 IN2 引脚 */
+    int8_t dir_sign;         /* 逻辑正方向极性 (+1 或 -1) */
 } motor_channel_cfg_t;
 
-static const motor_channel_cfg_t s_motor_left = {
+static const motor_channel_cfg_t s_motor_left = {      /* 底盘左轮通道硬件配置 */
     &MOTOR_L_TIM_HANDLE, MOTOR_L_TIM_CHANNEL,
     MOTOR_L_IN1_PORT, MOTOR_L_IN1_PIN,
     MOTOR_L_IN2_PORT, MOTOR_L_IN2_PIN,
     MOTOR_LEFT_DIR_SIGN
 };
 
-static const motor_channel_cfg_t s_motor_right = {
+static const motor_channel_cfg_t s_motor_right = {     /* 底盘右轮通道硬件配置 */
     &MOTOR_R_TIM_HANDLE, MOTOR_R_TIM_CHANNEL,
     MOTOR_R_IN1_PORT, MOTOR_R_IN1_PIN,
     MOTOR_R_IN2_PORT, MOTOR_R_IN2_PIN,
     MOTOR_RIGHT_DIR_SIGN
 };
 
-static const motor_channel_cfg_t s_motor_pendulum = {
+static const motor_channel_cfg_t s_motor_pendulum = {  /* 倒立摆专用电机硬件配置 */
     &MOTOR_P_TIM_HANDLE, MOTOR_P_TIM_CHANNEL,
     MOTOR_P_IN1_PORT, MOTOR_P_IN1_PIN,
     MOTOR_P_IN2_PORT, MOTOR_P_IN2_PIN,
@@ -82,7 +82,7 @@ static void motor_apply_channel(const motor_channel_cfg_t *cfg, int32_t duty)
     }
 
     /* 将逻辑值 [0..10000] 线性映射至定时器比较值 [0..7199] */
-    uint32_t ccr = (uint32_t)((duty * (int32_t)MOTOR_PWM_ARR) / MOTOR_DUTY_SCALE);
+    uint32_t ccr = (uint32_t)((duty * (int32_t)MOTOR_PWM_ARR) / MOTOR_DUTY_SCALE); /* 定时器捕获比较寄存器值 */
     __HAL_TIM_SET_COMPARE(cfg->htim, cfg->channel, ccr);
 }
 

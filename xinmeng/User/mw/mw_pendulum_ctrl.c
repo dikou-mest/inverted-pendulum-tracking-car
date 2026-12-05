@@ -100,11 +100,11 @@ static int32_t compute_wheel_pi(float target_mm_s, float actual_mm_s, float *err
         *err_sum = 0.0f;
         return 0;
     }
-    float err = target_mm_s - actual_mm_s;
+    float err = target_mm_s - actual_mm_s; /* 轮速误差 (mm/s) */
     *err_sum = clamp_f(*err_sum + err, -3000.0f, 3000.0f);
     float pwm_f = target_mm_s * CHASSIS_WHEEL_FF_GAIN +
                   CHASSIS_WHEEL_KP * err +
-                  CHASSIS_WHEEL_KI * (*err_sum);
+                  CHASSIS_WHEEL_KI * (*err_sum); /* 前馈 + PI 合成的浮点 PWM */
     return (int32_t)clamp_f(pwm_f, -(float)MOTOR_PWM_SAFE_MAX, (float)MOTOR_PWM_SAFE_MAX);
 }
 
@@ -123,20 +123,20 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
     }
 
     /* 1. 无论是否发车，均持续读取三路正交编码器以刷新轮速与摆杆电机速度观测值 */
-    int16_t dl = hal_encoder_get_left_delta();
-    int16_t dr = hal_encoder_get_right_delta();
-    int16_t dp = hal_encoder_get_pendulum_delta();
+    int16_t dl = hal_encoder_get_left_delta();     /* 本拍左轮编码器脉冲增量 */
+    int16_t dr = hal_encoder_get_right_delta();    /* 本拍右轮编码器脉冲增量 */
+    int16_t dp = hal_encoder_get_pendulum_delta(); /* 本拍倒立摆电机脉冲增量 */
     ctrl->encoder_cnt_l = dl;
     ctrl->encoder_cnt_r = dr;
     ctrl->encoder_cnt_p = dp;
     ctrl->pendulum_pos_cnt += (int32_t)dp;
 
-    const float mm_per_cnt = (M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV;
-    float raw_vl = ((float)dl * mm_per_cnt) / CTRL_DT_S;
-    float raw_vr = ((float)dr * mm_per_cnt) / CTRL_DT_S;
-    float raw_vp = (float)dp / CTRL_DT_S;
+    const float mm_per_cnt = (M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* 单个编码器脉冲对应的轮面线位移 (mm/cnt) */
+    float raw_vl = ((float)dl * mm_per_cnt) / CTRL_DT_S; /* 未滤波左轮瞬时线速度 (mm/s) */
+    float raw_vr = ((float)dr * mm_per_cnt) / CTRL_DT_S; /* 未滤波右轮瞬时线速度 (mm/s) */
+    float raw_vp = (float)dp / CTRL_DT_S;                 /* 未滤波倒立摆电机瞬时转速 (counts/s) */
 
-    const float alpha = WHEEL_SPEED_FILTER_ALPHA;
+    const float alpha = WHEEL_SPEED_FILTER_ALPHA; /* 车轮速度一阶低通权重 */
     ctrl->wheel_speed_l = alpha * raw_vl + (1.0f - alpha) * ctrl->wheel_speed_l;
     ctrl->wheel_speed_r = alpha * raw_vr + (1.0f - alpha) * ctrl->wheel_speed_r;
     ctrl->pendulum_speed_cps = PENDULUM_SPEED_FILTER_ALPHA * raw_vp +
@@ -187,9 +187,9 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         }
 
         uint8_t lap_done_by_odom = (ctrl->odom_distance_mm >= params->lap_distance_mm &&
-                                    ctrl->corner_count >= LAP_MIN_CORNERS) ? 1U : 0U;
+                                    ctrl->corner_count >= LAP_MIN_CORNERS) ? 1U : 0U;  /* 里程+直角弯达标标志 */
         uint8_t lap_done_by_cross = (ctrl->odom_distance_mm >= LAP_FINISH_BY_CROSS_MIN_MM &&
-                                     trk->cross_line) ? 1U : 0U;
+                                     trk->cross_line) ? 1U : 0U;                       /* 超里程后压终点横线标志 */
         if (lap_done_by_odom || lap_done_by_cross)
         {
             hal_motor_stop_all();
@@ -212,25 +212,25 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
     float target_cps = params->upright_kp * att->pendulum_angle_deg +
                        params->upright_ki * s_angle_err_sum +
                        params->upright_kd * att->pendulum_gyro_dps +
-                       params->arm_pos_kp * (float)ctrl->pendulum_pos_cnt;
+                       params->arm_pos_kp * (float)ctrl->pendulum_pos_cnt; /* 外环输出的目标电机转速 (counts/s) */
     target_cps = clamp_f(target_cps, -PENDULUM_MAX_TARGET_CPS, PENDULUM_MAX_TARGET_CPS);
     ctrl->pendulum_target_cps = target_cps;
     ctrl->upright_pwm = (int32_t)target_cps;
 
     /* 5. 串级内环 (5ms)：TIM8 编码器转速闭环 PI -> 驱动倒立摆电机 PWM */
-    float vel_err = target_cps - ctrl->pendulum_speed_cps;
+    float vel_err = target_cps - ctrl->pendulum_speed_cps; /* 内环转速误差 (counts/s) */
     s_vel_err_integral = clamp_f(s_vel_err_integral + vel_err,
                                  -PENDULUM_VEL_INT_MAX, PENDULUM_VEL_INT_MAX);
     float vel_pwm_f = params->velocity_kp * vel_err +
-                      params->velocity_ki * s_vel_err_integral;
+                      params->velocity_ki * s_vel_err_integral; /* 内环 PI 算出的浮点 PWM */
 
-    int32_t pwm_p = clamp_i32((int32_t)vel_pwm_f, -MOTOR_PWM_SAFE_MAX, MOTOR_PWM_SAFE_MAX);
+    int32_t pwm_p = clamp_i32((int32_t)vel_pwm_f, -MOTOR_PWM_SAFE_MAX, MOTOR_PWM_SAFE_MAX); /* 限幅后的倒立摆 PWM */
     ctrl->velocity_pwm = pwm_p;
     ctrl->motor_pwm_p = pwm_p;
     hal_motor_set_pendulum(pwm_p);
 
     /* 6. 底盘左右轮驱动 (A/B + TIM2/TIM4)：纯平衡模式原地锁零；循迹模式执行差速+速度闭环 */
-    float d_line = trk->line_error - s_prev_line_err;
+    float d_line = trk->line_error - s_prev_line_err; /* 赛道偏差一阶差分 */
     s_prev_line_err = trk->line_error;
 
     if (sys->run_mode == RUN_MODE_BALANCE)
@@ -245,15 +245,15 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
     else
     {
         float turn_diff_mm_s = TURN_OUTPUT_SIGN * (params->turn_kp * trk->line_error +
-                                                   params->turn_kd * d_line);
+                                                   params->turn_kd * d_line); /* 左右轮差速转向偏移 (mm/s) */
         ctrl->turn_pwm = (int32_t)turn_diff_mm_s;
 
         /* 差速分配：左轮基准 + turn_diff，右轮基准 - turn_diff（若极性反改 TURN_OUTPUT_SIGN） */
-        float target_vl = params->base_speed_mm_s + turn_diff_mm_s;
-        float target_vr = params->base_speed_mm_s - turn_diff_mm_s;
+        float target_vl = params->base_speed_mm_s + turn_diff_mm_s; /* 左轮目标线速度 (mm/s) */
+        float target_vr = params->base_speed_mm_s - turn_diff_mm_s; /* 右轮目标线速度 (mm/s) */
 
-        int32_t pwm_l = compute_wheel_pi(target_vl, ctrl->wheel_speed_l, &s_wheel_err_sum_l);
-        int32_t pwm_r = compute_wheel_pi(target_vr, ctrl->wheel_speed_r, &s_wheel_err_sum_r);
+        int32_t pwm_l = compute_wheel_pi(target_vl, ctrl->wheel_speed_l, &s_wheel_err_sum_l); /* 左轮限幅 PWM */
+        int32_t pwm_r = compute_wheel_pi(target_vr, ctrl->wheel_speed_r, &s_wheel_err_sum_r); /* 右轮限幅 PWM */
 
         ctrl->motor_pwm_l = pwm_l;
         ctrl->motor_pwm_r = pwm_r;

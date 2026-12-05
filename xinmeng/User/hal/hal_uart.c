@@ -20,13 +20,13 @@
 #define UART_RX_RING_SIZE   128U
 #define UART_CMD_LINE_SIZE  64U
 
-static uint8_t s_ble_rx_byte = 0U;
-static volatile uint8_t s_rx_ring[UART_RX_RING_SIZE];
-static volatile uint16_t s_rx_head = 0U;
-static volatile uint16_t s_rx_tail = 0U;
-static char s_cmd_buf[UART_CMD_LINE_SIZE];
-static uint8_t s_cmd_len = 0U;
-static uint8_t s_ble_tel_en = BLE_TELEMETRY_EN;
+static uint8_t s_ble_rx_byte = 0U;                  /* 单字节中断接收暂存变量 */
+static volatile uint8_t s_rx_ring[UART_RX_RING_SIZE]; /* USART2 中断接收环形队列 */
+static volatile uint16_t s_rx_head = 0U;            /* 环形队列写指针（中断内递增） */
+static volatile uint16_t s_rx_tail = 0U;            /* 环形队列读指针（主循环递增） */
+static char s_cmd_buf[UART_CMD_LINE_SIZE];          /* 当前正在拼接的 ASCII 指令行 */
+static uint8_t s_cmd_len = 0U;                      /* 指令行当前已收字符数 */
+static uint8_t s_ble_tel_en = BLE_TELEMETRY_EN;     /* 1=允许按 50ms 周期自动上报遥测包 */
 
 /**
  * @brief 清空接收缓冲并启动首次 USART2 中断接收
@@ -46,7 +46,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2)
     {
-        uint16_t next = (uint16_t)((s_rx_head + 1U) % UART_RX_RING_SIZE);
+        uint16_t next = (uint16_t)((s_rx_head + 1U) % UART_RX_RING_SIZE); /* 下一个写下标 */
         if (next != s_rx_tail)
         {
             s_rx_ring[s_rx_head] = s_ble_rx_byte;
@@ -86,7 +86,7 @@ void hal_uart_send_string(const char *str)
 int fputc(int ch, FILE *f)
 {
     (void)f;
-    uint8_t c = (uint8_t)ch;
+    uint8_t c = (uint8_t)ch; /* 待发送的单字节字符 */
     HAL_UART_Transmit(&huart2, &c, 1U, 5U);
     return ch;
 }
@@ -99,7 +99,7 @@ static void uart_exec_line(const char *cmd,
                            const attitude_state_t *att,
                            system_status_t *sys)
 {
-    char resp[64];
+    char resp[64]; /* 串口指令应答格式化缓冲 */
 
     if (strcmp(cmd, "START") == 0)
     {
@@ -119,7 +119,7 @@ static void uart_exec_line(const char *cmd,
     }
     else if (strcmp(cmd, "SAVE") == 0)
     {
-        uint8_t ok = hal_flash_save_params(params);
+        uint8_t ok = hal_flash_save_params(params); /* 写入 Flash 返回成功标志 */
         sys->flash_saved_flag = ok;
         hal_uart_send_string(ok ? "OK:SAVED\r\n" : "ERR:FLASH\r\n");
     }
@@ -180,11 +180,11 @@ void hal_uart_poll_commands(ctrl_params_t *params,
                             const track_state_t *trk,
                             system_status_t *sys)
 {
-    static uint32_t s_last_tel_ms = 0U;
+    static uint32_t s_last_tel_ms = 0U; /* 上一次发出遥测包的时间戳 */
 
     while (s_rx_tail != s_rx_head)
     {
-        uint8_t ch = s_rx_ring[s_rx_tail];
+        uint8_t ch = s_rx_ring[s_rx_tail]; /* 从环形队列取出的单字节 */
         s_rx_tail = (uint16_t)((s_rx_tail + 1U) % UART_RX_RING_SIZE);
 
         if (ch == '\r' || ch == '\n')
@@ -211,7 +211,7 @@ void hal_uart_poll_commands(ctrl_params_t *params,
     if (s_ble_tel_en && (sys->tick_ms - s_last_tel_ms) >= BLE_TELEMETRY_MS)
     {
         s_last_tel_ms = sys->tick_ms;
-        char tel[112];
+        char tel[112]; /* 串口遥测文本格式化缓冲 */
         snprintf(tel, sizeof(tel),
                  "A:%.2f,T:%.0f,VP:%.0f,PP:%ld,Pos:%ld,V:%.0f,D:%.0f,E:%.2f\r\n",
                  att->pendulum_angle_deg, ctrl->pendulum_target_cps,

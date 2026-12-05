@@ -9,8 +9,8 @@
 
 typedef struct
 {
-    GPIO_TypeDef *port;
-    uint16_t pin;
+    GPIO_TypeDef *port; /* 按键所在 GPIO 端口 */
+    uint16_t pin;       /* 按键对应 GPIO 引脚 */
 } gpio_pin_desc_t;
 
 typedef struct
@@ -22,14 +22,14 @@ typedef struct
     volatile key_state_t state;      /* 当前实时按压状态 */
 } key_runtime_t;
 
-static const gpio_pin_desc_t s_key_pins[KEY_NUM] = {
+static const gpio_pin_desc_t s_key_pins[KEY_NUM] = { /* 4 路独立按键硬件引脚表 */
     { KEY1_PORT, KEY1_PIN },
     { KEY2_PORT, KEY2_PIN },
     { KEY3_PORT, KEY3_PIN },
     { KEY4_PORT, KEY4_PIN }
 };
 
-static key_runtime_t s_keys[KEY_NUM] = { 0 };
+static key_runtime_t s_keys[KEY_NUM] = { 0 }; /* 各按键运行时状态数组 */
 
 /**
  * @brief 清空按键运行态并关闭声光外设
@@ -80,7 +80,7 @@ void hal_key_scan_5ms(void)
 {
     for (uint8_t i = 0; i < KEY_NUM; i++)
     {
-        GPIO_PinState raw = HAL_GPIO_ReadPin(s_key_pins[i].port, s_key_pins[i].pin);
+        GPIO_PinState raw = HAL_GPIO_ReadPin(s_key_pins[i].port, s_key_pins[i].pin); /* 当前 IO 原始电平 */
         if (raw == KEY_ACTIVE_LEVEL)
         {
             if (s_keys[i].hold_ticks < 0xFFFFU)
@@ -125,7 +125,7 @@ uint8_t hal_key_take_short(key_id_t key)
     {
         return 0U;
     }
-    uint8_t evt = s_keys[key].short_event;
+    uint8_t evt = s_keys[key].short_event; /* 暂存短按待消费事件 */
     if (evt)
     {
         s_keys[key].short_event = 0U;
@@ -142,7 +142,7 @@ uint8_t hal_key_take_long(key_id_t key)
     {
         return 0U;
     }
-    uint8_t evt = s_keys[key].long_event;
+    uint8_t evt = s_keys[key].long_event; /* 暂存长按待消费事件 */
     if (evt)
     {
         s_keys[key].long_event = 0U;

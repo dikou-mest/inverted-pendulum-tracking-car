@@ -24,7 +24,7 @@ void hal_encoder_init(void)
  */
 int16_t hal_encoder_get_left_delta(void)
 {
-    int16_t cnt = (int16_t)__HAL_TIM_GET_COUNTER(&ENCODER_L_TIM_HANDLE);
+    int16_t cnt = (int16_t)__HAL_TIM_GET_COUNTER(&ENCODER_L_TIM_HANDLE); /* 左轮原始有符号计数差 */
     __HAL_TIM_SET_COUNTER(&ENCODER_L_TIM_HANDLE, 0U);
     return (int16_t)(cnt * ENCODER_LEFT_SIGN);
 }
@@ -34,7 +34,7 @@ int16_t hal_encoder_get_left_delta(void)
  */
 int16_t hal_encoder_get_right_delta(void)
 {
-    int16_t cnt = (int16_t)__HAL_TIM_GET_COUNTER(&ENCODER_R_TIM_HANDLE);
+    int16_t cnt = (int16_t)__HAL_TIM_GET_COUNTER(&ENCODER_R_TIM_HANDLE); /* 右轮原始有符号计数差 */
     __HAL_TIM_SET_COUNTER(&ENCODER_R_TIM_HANDLE, 0U);
     return (int16_t)(cnt * ENCODER_RIGHT_SIGN);
 }
@@ -44,7 +44,7 @@ int16_t hal_encoder_get_right_delta(void)
  */
 int16_t hal_encoder_get_pendulum_delta(void)
 {
-    int16_t cnt = (int16_t)__HAL_TIM_GET_COUNTER(&ENCODER_P_TIM_HANDLE);
+    int16_t cnt = (int16_t)__HAL_TIM_GET_COUNTER(&ENCODER_P_TIM_HANDLE); /* 倒立摆电机原始计数差 */
     __HAL_TIM_SET_COUNTER(&ENCODER_P_TIM_HANDLE, 0U);
     return (int16_t)(cnt * ENCODER_PEND_SIGN);
 }

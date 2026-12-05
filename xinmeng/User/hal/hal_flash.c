@@ -24,7 +24,7 @@ typedef struct
  */
 static uint32_t calc_checksum(const uint32_t *words, uint32_t word_count)
 {
-    uint32_t sum = 0xA5A55A5AUL;
+    uint32_t sum = 0xA5A55A5AUL; /* 校验和初始种子 */
     for (uint32_t i = 0; i < word_count; i++)
     {
         sum ^= (words[i] + (i * 0x9E3779B9UL));
@@ -42,7 +42,7 @@ uint8_t hal_flash_load_params(ctrl_params_t *params)
         return 0U;
     }
 
-    flash_param_record_t rec;
+    flash_param_record_t rec; /* 从 Flash 页拷贝出的临时参数记录 */
     memcpy(&rec, (const void *)FLASH_PARAM_PAGE_ADDR, sizeof(rec));
 
     if (rec.magic != FLASH_PARAM_MAGIC || rec.version != FLASH_RECORD_VER)
@@ -50,7 +50,7 @@ uint8_t hal_flash_load_params(ctrl_params_t *params)
         return 0U;
     }
 
-    uint32_t word_cnt = (uint32_t)(sizeof(rec) - sizeof(uint32_t)) / 4U;
+    uint32_t word_cnt = (uint32_t)(sizeof(rec) - sizeof(uint32_t)) / 4U; /* 参与校验的 32 位字数量（不含 checksum 本身） */
     if (calc_checksum((const uint32_t *)&rec, word_cnt) != rec.checksum)
     {
         return 0U;
@@ -71,17 +71,17 @@ uint8_t hal_flash_save_params(const ctrl_params_t *params)
         return 0U;
     }
 
-    flash_param_record_t rec;
+    flash_param_record_t rec; /* 待写入 Flash 的参数记录镜像 */
     memset(&rec, 0, sizeof(rec));
     rec.magic = FLASH_PARAM_MAGIC;
     rec.version = FLASH_RECORD_VER;
     rec.params = *params;
 
-    uint32_t word_cnt = (uint32_t)(sizeof(rec) - sizeof(uint32_t)) / 4U;
+    uint32_t word_cnt = (uint32_t)(sizeof(rec) - sizeof(uint32_t)) / 4U; /* 不含尾字 checksum 的字长度 */
     rec.checksum = calc_checksum((const uint32_t *)&rec, word_cnt);
 
-    FLASH_EraseInitTypeDef erase = { 0 };
-    uint32_t page_error = 0U;
+    FLASH_EraseInitTypeDef erase = { 0 }; /* Flash 扇区擦除配置结构体 */
+    uint32_t page_error = 0U;             /* 擦除出错时的故障页地址 */
 
     HAL_FLASH_Unlock();
 
@@ -95,8 +95,8 @@ uint8_t hal_flash_save_params(const ctrl_params_t *params)
         return 0U;
     }
 
-    const uint32_t *words = (const uint32_t *)&rec;
-    uint32_t total_words = (uint32_t)sizeof(rec) / 4U;
+    const uint32_t *words = (const uint32_t *)&rec;             /* 按 32 位字视图指向记录首地址 */
+    uint32_t total_words = (uint32_t)sizeof(rec) / 4U;          /* 需烧写的总 32 位字数 */
     for (uint32_t i = 0; i < total_words; i++)
     {
         if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
