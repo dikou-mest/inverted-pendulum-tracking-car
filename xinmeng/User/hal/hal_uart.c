@@ -1,3 +1,13 @@
+/**
+ * @file    hal_uart.c
+ * @brief   蓝牙串口 USART2 环形缓冲中断接收、ASCII 调参协议解析与遥测上报实现
+ * @note    支持的所有上位机指令（换行 \r\n 结尾）：
+ *          - START / STOP         : 远程起停
+ *          - ZERO / SAVE          : 标定当前角度为零点 / 保存全部参数到 Flash
+ *          - TEL=1 / TEL=0        : 开启或关闭 20Hz 实时曲线遥测流
+ *          - MODE=0 / MODE=1      : 切换循迹模式 / 纯平衡模式
+ *          - P1= / I1= / D1= / POS= / P2= / I2= / P3= / D3= / SPD= : 在线改参
+ */
 #include "hal_uart.h"
 #include "app_config.h"
 #include "app_system.h"
@@ -18,6 +28,9 @@ static char s_cmd_buf[UART_CMD_LINE_SIZE];
 static uint8_t s_cmd_len = 0U;
 static uint8_t s_ble_tel_en = BLE_TELEMETRY_EN;
 
+/**
+ * @brief 清空接收缓冲并启动首次 USART2 中断接收
+ */
 void hal_uart_init(void)
 {
     s_rx_head = 0U;
@@ -26,6 +39,9 @@ void hal_uart_init(void)
     HAL_UART_Receive_IT(&huart2, &s_ble_rx_byte, 1U);
 }
 
+/**
+ * @brief HAL 串口接收完成回调：将字节压入环形缓冲区并重装下一次单字节中断接收
+ */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2)
@@ -40,6 +56,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     }
 }
 
+/**
+ * @brief HAL 串口异常回调：遇到溢出错误 (ORE) 时清除标志并自动恢复接收，防止蓝牙断流卡死
+ */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2)
@@ -49,6 +68,9 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     }
 }
 
+/**
+ * @brief 发送 ASCII 字符串到蓝牙模块
+ */
 void hal_uart_send_string(const char *str)
 {
     if (str == NULL)
@@ -58,7 +80,9 @@ void hal_uart_send_string(const char *str)
     HAL_UART_Transmit(&huart2, (const uint8_t *)str, (uint16_t)strlen(str), 10U);
 }
 
-/* 支持 MicroLIB printf 重定向至蓝牙调试串口 USART2 */
+/**
+ * @brief MicroLIB printf 重定向至蓝牙调试串口 USART2
+ */
 int fputc(int ch, FILE *f)
 {
     (void)f;
@@ -67,6 +91,9 @@ int fputc(int ch, FILE *f)
     return ch;
 }
 
+/**
+ * @brief 解析并执行单条以换行符分隔的串口调参指令
+ */
 static void uart_exec_line(const char *cmd,
                            ctrl_params_t *params,
                            const attitude_state_t *att,
@@ -85,6 +112,7 @@ static void uart_exec_line(const char *cmd,
     }
     else if (strcmp(cmd, "ZERO") == 0)
     {
+        /* 在当前 zero_angle_deg 上累加当前残留倾角，使当前姿态瞬间归零 */
         params->zero_angle_deg += att->pendulum_angle_deg;
         snprintf(resp, sizeof(resp), "OK:ZERO=%.2f\r\n", params->zero_angle_deg);
         hal_uart_send_string(resp);
@@ -143,6 +171,9 @@ static void uart_exec_line(const char *cmd,
     }
 }
 
+/**
+ * @brief 非阻塞取出环形缓冲中的字符拼行执行，并定时发出键值对遥测包
+ */
 void hal_uart_poll_commands(ctrl_params_t *params,
                             const attitude_state_t *att,
                             const pendulum_ctrl_state_t *ctrl,
@@ -171,10 +202,12 @@ void hal_uart_poll_commands(ctrl_params_t *params,
         }
         else
         {
+            /* 行过长保护：丢弃超长残片防止缓冲越界 */
             s_cmd_len = 0U;
         }
     }
 
+    /* 遥测字段说明: A=倾角, T=目标转速, VP=TIM8转速, PP=摆杆PWM, Pos=臂位置, V=车速, D=里程, E=循迹偏差 */
     if (s_ble_tel_en && (sys->tick_ms - s_last_tel_ms) >= BLE_TELEMETRY_MS)
     {
         s_last_tel_ms = sys->tick_ms;

@@ -1,3 +1,8 @@
+/**
+ * @file    hal_oled.c
+ * @brief   0.96 寸 SSD1306 OLED 软件模拟 I2C 驱动与三页调试菜单实现
+ * @note    屏幕分辨率 128×64，按页寻址分为 8 行 (page 0~7)，每字符宽 6px（最多 21 字/行）。
+ */
 #include "hal_oled.h"
 #include "app_config.h"
 #include <stdio.h>
@@ -102,6 +107,8 @@ static const uint8_t s_font6x8[95][6] = {
     { 0x00, 0x08, 0x04, 0x08, 0x10, 0x08 }  /* ~ */
 };
 
+/* ----------------------------- SSD1306 软件模拟 I2C 底层 ----------------------------- */
+
 static inline void oled_scl(uint8_t lvl)
 {
     HAL_GPIO_WritePin(OLED_SCL_PORT, OLED_SCL_PIN, lvl ? GPIO_PIN_SET : GPIO_PIN_RESET);
@@ -175,6 +182,9 @@ static void oled_set_pos(uint8_t x, uint8_t page)
     oled_write_cmd((uint8_t)(x & 0x0FU));
 }
 
+/**
+ * @brief 初始化软件 I2C 引脚并发送 SSD1306 128×64 初始化指令序列
+ */
 void hal_oled_init(void)
 {
     GPIO_InitTypeDef gpio = { 0 };
@@ -271,6 +281,9 @@ void hal_oled_show_line(uint8_t page, const char *str)
     oled_i2c_stop();
 }
 
+/**
+ * @brief 将系统运行枚举转换为简洁的 OLED 短标识
+ */
 static const char *state_to_str(sys_state_t st)
 {
     switch (st)
@@ -286,6 +299,9 @@ static const char *state_to_str(sys_state_t st)
     }
 }
 
+/**
+ * @brief 将 8 路循迹掩码格式化为 "10110000" 二进制字符串（左->右）
+ */
 static void format_track_bits(uint8_t bits, char *out9)
 {
     for (uint8_t i = 0; i < 8U; i++)
@@ -295,6 +311,9 @@ static void format_track_bits(uint8_t bits, char *out9)
     out9[8] = '\0';
 }
 
+/**
+ * @brief 主界面渲染 (第 1 页)：重点展示运行状态、实时倾角、WDD35D4 ADC/电压与里程
+ */
 void hal_display_home(const system_status_t *sys,
                       const attitude_state_t *att,
                       const pendulum_ctrl_state_t *ctrl,
@@ -333,6 +352,9 @@ void hal_display_home(const system_status_t *sys,
     hal_oled_show_line(7U, "K1Go K2Pg K3ZM K4Sv");
 }
 
+/**
+ * @brief 调参界面渲染 (第 2 页)：带 '>' 光标显示当前 12 项可在线修改的参数
+ */
 void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
 {
     char line[24];
@@ -375,6 +397,9 @@ void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
     hal_oled_show_line(7U, "K2L:Nxt K3:+ K4:-/Sv");
 }
 
+/**
+ * @brief 传感器与电机调试界面渲染 (第 3 页)：核查 WDD35D4 电压/死区、编码器转速与 PWM 极性
+ */
 void hal_display_sensor(const attitude_state_t *att,
                         const pendulum_ctrl_state_t *ctrl,
                         const track_state_t *trk)

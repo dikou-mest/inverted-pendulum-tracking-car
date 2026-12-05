@@ -1,3 +1,7 @@
+/**
+ * @file    common_typedef.h
+ * @brief   跨层共享枚举与核心数据结构定义（app / mw / hal 三层统一数据契约）
+ */
 #ifndef __COMMON_TYPEDEF_H__
 #define __COMMON_TYPEDEF_H__
 
@@ -5,41 +9,56 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* ================================ 系统与菜单状态 ================================ */
+/* ================================ 系统状态与菜单枚举 ================================ */
 
+/**
+ * @brief 小车与倒立摆全局运行状态机
+ */
 typedef enum
 {
-    SYS_STATE_INIT = 0,     /* 初始化与静止校准中 */
-    SYS_STATE_READY,        /* 待机（实时检测并显示摆杆倾角，电机关闭） */
-    SYS_STATE_RUNNING,      /* 倒立摆平衡 + 循迹运行中 */
-    SYS_STATE_STOP,         /* 手动停止（电机关闭，倾角仍实时更新） */
-    SYS_STATE_FALLEN,       /* 摆杆超限倾倒保护停机 */
-    SYS_STATE_FINISHED,     /* 完成一圈循迹自动停车 */
-    SYS_STATE_ERROR         /* 硬件故障（如角度传感器 ADC 采集异常） */
+    SYS_STATE_INIT = 0,     /* 上电初始化与传感器初始校准阶段 */
+    SYS_STATE_READY,        /* 待机状态：实时更新倾角与 OLED 显示，所有电机关闭 */
+    SYS_STATE_RUNNING,      /* 闭环运行中：倒立摆平衡控制 + 循迹（或纯平衡模式） */
+    SYS_STATE_STOP,         /* 手动按键/串口急停状态：电机关闭，仍保留传感器实时读取 */
+    SYS_STATE_FALLEN,       /* 倒地保护停机：摆杆倾角超过 PENDULUM_FALL_ANGLE_DEG 触发 */
+    SYS_STATE_FINISHED,     /* 完赛自动停车：跑完一圈正方形黑线并停稳 */
+    SYS_STATE_ERROR         /* 硬件故障：如角度传感器 ADC 采集持续异常 */
 } sys_state_t;
 
+/**
+ * @brief OLED 三页交互界面编号
+ */
 typedef enum
 {
-    SCREEN_MODE_HOME = 0,   /* 主界面：倾角、ADC 原值、系统状态、圈数/路程 */
-    SCREEN_MODE_PARAMS,     /* 调参界面：PID、零点、基础速度、运行模式 */
-    SCREEN_MODE_SENSOR      /* 传感器调试界面：WDD35D4 原值/电压、8路循迹、编码器 */
+    SCREEN_MODE_HOME = 0,   /* 主页面：倾角、ADC 原值、运行状态、圈数/里程 */
+    SCREEN_MODE_PARAMS,     /* 调参页面：在线修改 12 项控制参数及运行模式 */
+    SCREEN_MODE_SENSOR      /* 调试页面：WDD35D4 原值/电压、轮速、TIM8 计数、8 路循迹状态 */
 } screen_mode_t;
 
+/**
+ * @brief 发车运行模式选择
+ */
 typedef enum
 {
-    RUN_MODE_TRACK = 0,     /* 正常循迹模式：直立 + 速度 + 8路循迹 + 计圈停车 */
-    RUN_MODE_BALANCE        /* 纯平衡模式：原地直立平衡，不循迹、不计圈、不自动停车 */
+    RUN_MODE_TRACK = 0,     /* 正常循迹模式：倒立摆直立 + 差速循迹 + 直角/里程计圈停车 */
+    RUN_MODE_BALANCE        /* 纯平衡调试模式：底盘左右轮锁零静止，仅原地调节倒立摆直立参数 */
 } run_mode_t;
 
+/**
+ * @brief 4 个独立按键编号映射 (PC0~PC3)
+ */
 typedef enum
 {
     KEY_1 = 0,              /* PC0: 启动 / 急停 */
     KEY_2,                  /* PC1: 页面切换 / 调参项切换 */
-    KEY_3,                  /* PC2: 参数+ / 零点校准 */
-    KEY_4,                  /* PC3: 参数- / 保存Flash */
+    KEY_3,                  /* PC2: 参数增大 / 零点标定 / 模式切换 */
+    KEY_4,                  /* PC3: 参数减小 / 重载或保存参数到 Flash */
     KEY_NUM
 } key_id_t;
 
+/**
+ * @brief 按键消抖后的实时物理状态
+ */
 typedef enum
 {
     KEY_RELEASE = 0,
@@ -47,39 +66,51 @@ typedef enum
     KEY_LONG_PRESS
 } key_state_t;
 
-/* ================================ 传感器与滤波器 ================================ */
+/* ================================ 传感器与滤波器结构 ================================ */
 
+/**
+ * @brief WDD35D4 摆杆角度传感器采样与微分滤波状态
+ */
 typedef struct
 {
-    uint16_t raw_adc;         /* WDD35D4 12 位 ADC 采样均值 (0~4095) */
-    float raw_voltage;        /* 传感器换算模拟电压 (0~3.3V) */
-    float raw_angle_deg;      /* 未减 zero_angle_deg 前的原始摆杆倾角 (deg) */
+    uint16_t raw_adc;         /* 12 位 ADC 去极值采样均值 (0~4095) */
+    float raw_voltage;        /* 换算电压值 (0~3.3V) */
+    float raw_angle_deg;      /* 未减 zero_angle_deg 前的原始机械倾角 (deg) */
 
-    float pendulum_angle_deg; /* 减去 zero_angle_deg 后的有效摆杆倾角 (deg) */
-    float pendulum_gyro_dps;  /* 角度差分+低通滤波后的摆杆角速度 (deg/s) */
-    uint8_t in_deadzone;      /* 1=传感器处于两端约 15° 电气死区边缘 */
-    uint8_t calibrated;       /* 传感器就绪标志 */
+    float pendulum_angle_deg; /* 减去 zero_angle_deg 后的有效摆杆倾角 (deg, 竖直为 0) */
+    float pendulum_gyro_dps;  /* 角度相邻周期差分+低通滤波后的摆杆角速度 (deg/s) */
+    uint8_t in_deadzone;      /* 1=处于电位器首尾约 15° 电气死区边缘 */
+    uint8_t calibrated;       /* 1=上电 ADC 采样与角速度初值滤波已就绪 */
 } attitude_state_t;
 
+/**
+ * @brief 8 路数字灰度循迹传感器解算状态
+ */
 typedef struct
 {
-    uint8_t bits;           /* bit7=最左(PB5) ... bit0=最右(PA8)，1=黑线 */
-    uint8_t active_count;   /* 当前压黑线的传感器数量 */
-    float line_error;       /* 循迹加权偏差（负=偏左需左转，正=偏右需右转） */
-    float last_valid_error; /* 最近一次有效黑线偏差（丢线延续转向用） */
-    uint8_t line_lost;      /* 1=全部传感器脱线（白底） */
-    uint8_t corner_dir;     /* 0=无拐角, 1=左直角特征, 2=右直角特征 */
+    uint8_t bits;           /* 8 位采样掩码：bit7=最左(PB5) ... bit0=最右(PA8)，1 表示压黑线 */
+    uint8_t active_count;   /* 当前同时压到黑线的传感器路数 (0~8) */
+    float line_error;       /* 加权赛道偏差（负=车身偏右/黑线在左，正=车身偏左/黑线在右） */
+    float last_valid_error; /* 最近一次有黑线时的偏差（用于短暂脱线时保持原转向） */
+    uint8_t line_lost;      /* 1=全部 8 路均在白底，处于丢线状态 */
+    uint8_t corner_dir;     /* 直角弯特征：0=无, 1=左直角, 2=右直角 */
     uint8_t cross_line;     /* 1=检测到横向起跑/终点全黑线特征 */
 } track_state_t;
 
+/**
+ * @brief 通用一阶低通滤波器上下文
+ */
 typedef struct
 {
-    float alpha;
-    float prev_value;
+    float alpha;            /* 当前样本权重 (0~1) */
+    float prev_value;       /* 上一次滤波输出 */
 } low_pass_filter_t;
 
-/* ================================ PID 与控制状态 ================================ */
+/* ================================ PID 与控制状态结构 ================================ */
 
+/**
+ * @brief 通用位置式 PID 控制器数据结构
+ */
 typedef struct
 {
     float kp;
@@ -98,63 +129,72 @@ typedef struct
     float output_min;
 } pid_controller_t;
 
+/**
+ * @brief 可通过按键/蓝牙调参并掉电保存至 Flash 的控制参数集合
+ */
 typedef struct
 {
-    float upright_kp;       /* 外环直立 Kp (deg -> 目标转速 counts/s) */
-    float upright_ki;       /* 外环直立 Ki (deg*tick -> 目标转速 counts/s, 维持角加速度) */
-    float upright_kd;       /* 外环直立 Kd (deg/s -> 目标转速 counts/s) */
-    float arm_pos_kp;       /* 外环水平臂位置回中 Kp (counts -> counts/s, 0=自由360度) */
-    float velocity_kp;      /* 内环 TIM8 电机速度闭环 Kp */
-    float velocity_ki;      /* 内环 TIM8 电机速度闭环 Ki */
-    float turn_kp;          /* 循迹转向环 Kp (line_error -> 轮速差 mm/s) */
-    float turn_kd;          /* 循迹转向环 Kd */
-    float zero_angle_deg;   /* 摆杆机械直立零点偏移 (deg) */
-    float base_speed_mm_s;  /* 基础循迹目标速度 (mm/s) */
-    float lap_distance_mm;  /* 一圈目标里程 (mm) */
+    float upright_kp;       /* 倒立摆外环直立 Kp (deg -> 目标电机转速 counts/s) */
+    float upright_ki;       /* 倒立摆外环直立 Ki (deg*tick -> counts/s，补偿静差并维持角加速度) */
+    float upright_kd;       /* 倒立摆外环阻尼 Kd (deg/s -> 目标电机转速 counts/s) */
+    float arm_pos_kp;       /* 外环水平臂位置回中 Kp (counts -> counts/s，设为 0 则不拉回初始朝向) */
+    float velocity_kp;      /* 倒立摆内环 TIM8 电机速度闭环 Kp */
+    float velocity_ki;      /* 倒立摆内环 TIM8 电机速度闭环 Ki */
+    float turn_kp;          /* 循迹转向外环 Kp (line_error -> 左右轮差速 mm/s) */
+    float turn_kd;          /* 循迹转向外环 Kd */
+    float zero_angle_deg;   /* 摆杆机械直立零点偏移角 (deg) */
+    float base_speed_mm_s;  /* 循迹基础巡航线速度 (mm/s) */
+    float lap_distance_mm;  /* 跑道单圈目标总里程 (mm) */
 } ctrl_params_t;
 
+/**
+ * @brief 控制环路实时观测量与执行输出记录
+ */
 typedef struct
 {
-    int16_t encoder_cnt_l;      /* 本周期左轮编码器脉冲增量 (TIM2) */
-    int16_t encoder_cnt_r;      /* 本周期右轮编码器脉冲增量 (TIM4) */
-    int16_t encoder_cnt_p;      /* 本周期摆杆电机编码器脉冲增量 (TIM8) */
-    int32_t pendulum_pos_cnt;   /* 摆杆电机累计脉冲位置 (TIM8) */
-    float pendulum_target_cps;  /* 外环输出的目标电机转速 (counts/s) */
-    float pendulum_speed_cps;   /* TIM8 实测电机转速 (counts/s, 滤波后) */
+    int16_t encoder_cnt_l;      /* 本 5ms 周期左轮编码器脉冲增量 (TIM2) */
+    int16_t encoder_cnt_r;      /* 本 5ms 周期右轮编码器脉冲增量 (TIM4) */
+    int16_t encoder_cnt_p;      /* 本 5ms 周期摆杆电机编码器脉冲增量 (TIM8) */
+    int32_t pendulum_pos_cnt;   /* 摆杆电机相对启动时刻的累计脉冲位置 (TIM8) */
+    float pendulum_target_cps;  /* 串级外环下发的摆杆电机目标转速 (counts/s) */
+    float pendulum_speed_cps;   /* TIM8 实测并低通滤波后的摆杆电机当前转速 (counts/s) */
 
-    float wheel_speed_l;        /* 左轮线速度 (mm/s) */
-    float wheel_speed_r;        /* 右轮线速度 (mm/s) */
-    float forward_speed;        /* 底盘平均前进线速度 (mm/s) */
-    float odom_distance_mm;     /* 累计行进里程 (mm) */
+    float wheel_speed_l;        /* 左轮实时线速度 (mm/s) */
+    float wheel_speed_r;        /* 右轮实时线速度 (mm/s) */
+    float forward_speed;        /* 底盘左右轮平均前进线速度 (mm/s) */
+    float odom_distance_mm;     /* 发车后累计行进里程 (mm) */
 
-    int32_t upright_pwm;        /* 外环直立输出调试值 (counts/s) */
-    int32_t velocity_pwm;       /* 内环速度闭环输出调试值 */
-    int32_t turn_pwm;           /* 循迹转向环差速输出 */
-    int32_t motor_pwm_l;        /* 最终下发左轮 PWM (-10000~10000) */
-    int32_t motor_pwm_r;        /* 最终下发右轮 PWM (-10000~10000) */
-    int32_t motor_pwm_p;        /* 最终下发倒立摆电机 PWM (-10000~10000) */
+    int32_t upright_pwm;        /* 外环直立输出调试观测值 (counts/s) */
+    int32_t velocity_pwm;       /* 内环速度闭环输出调试观测值 */
+    int32_t turn_pwm;           /* 循迹差速转向偏移调试值 */
+    int32_t motor_pwm_l;        /* 实际下发到底盘左轮的 PWM (-10000~10000) */
+    int32_t motor_pwm_r;        /* 实际下发到底盘右轮的 PWM (-10000~10000) */
+    int32_t motor_pwm_p;        /* 实际下发到倒立摆电机的 PWM (-10000~10000) */
 
-    uint8_t corner_count;       /* 已通过直角弯计数 */
-    uint32_t run_time_ms;       /* 本轮循迹运行计时 (ms) */
+    uint8_t corner_count;       /* 已通过 90° 直角弯道计数 */
+    uint32_t run_time_ms;       /* 本轮发车累计运行时间 (ms) */
 } pendulum_ctrl_state_t;
 
-/* ================================ 系统全局状态 ================================ */
+/* ================================ 系统全局运行状态 ================================ */
 
+/**
+ * @brief 系统全局状态、UI 状态与硬件诊断标志
+ */
 typedef struct
 {
-    volatile sys_state_t state;
-    volatile run_mode_t run_mode;
-    screen_mode_t screen_mode;
-    uint8_t param_select_idx;
+    volatile sys_state_t state;      /* 当前系统状态 (ISR 与主循环共同访问) */
+    volatile run_mode_t run_mode;    /* 当前发车模式 (循迹 / 纯平衡) */
+    screen_mode_t screen_mode;       /* 当前 OLED 显示页面 */
+    uint8_t param_select_idx;        /* 调参页光标选中的参数序号 (0~11) */
 
-    volatile uint32_t tick_ms;       /* 系统毫秒计数 (SysTick/HAL_GetTick) */
-    volatile uint32_t ctrl_isr_cnt;  /* 5ms 控制中断累计次数 */
+    volatile uint32_t tick_ms;       /* 主循环更新的系统毫秒时间戳 (HAL_GetTick) */
+    volatile uint32_t ctrl_isr_cnt;  /* TIM6 5ms 中断累计触发次数 (用于核查中断是否正常运行) */
     uint32_t buzzer_until_ms;        /* 蜂鸣器非阻塞响铃截止时间戳 */
-    uint32_t led_blink_tick_ms;      /* LED 闪烁节拍时间戳 */
+    uint32_t led_blink_tick_ms;      /* LED 闪烁翻转节拍时间戳 */
 
-    uint8_t sensor_fault;            /* 1=角度传感器 ADC 采集异常 */
-    uint8_t flash_loaded;            /* 1=成功从 Flash 加载已保存参数 */
-    uint8_t flash_saved_flag;        /* 最近一次保存 Flash 标志 */
+    uint8_t sensor_fault;            /* 1=WDD35D4 角度传感器 ADC 采集故障 */
+    uint8_t flash_loaded;            /* 1=开机时成功从片内 Flash 恢复过历史参数 */
+    uint8_t flash_saved_flag;        /* 1=最近一次参数修改已保存至 Flash (HOME 页显示 '*') */
 } system_status_t;
 
 #endif /* __COMMON_TYPEDEF_H__ */

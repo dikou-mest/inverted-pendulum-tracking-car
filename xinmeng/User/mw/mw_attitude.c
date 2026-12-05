@@ -1,13 +1,24 @@
+/**
+ * @file    mw_attitude.c
+ * @brief   WDD35D4 摆杆角度滤波、零点扣减与差分角速度估算实现
+ * @note    电位器仅直接输出角度，不含原生角速度：
+ *          1. 先对过采样均值转换的角度做轻度一阶低通滤波 (ANGLE_LPF_ALPHA)；
+ *          2. 用固定 5ms 步长求相邻拍角度差分，再经 GYRO_LPF_ALPHA 低通抑制高频微分毛刺；
+ *          3. 最终扣除机械竖直零点偏移 zero_angle_deg 得到有效平衡偏差角。
+ */
 #include "mw_attitude.h"
 #include "app_config.h"
 #include "hal_angle.h"
 #include <string.h>
 
-static float s_raw_deg = 0.0f;
-static float s_prev_deg = 0.0f;
-static float s_rate_dps = 0.0f;
-static uint8_t s_angle_inited = 0U;
+static float s_raw_deg = 0.0f;       /* 经轻度低通后的未归零原始机械角 (deg) */
+static float s_prev_deg = 0.0f;      /* 上一 5ms 周期的角度值，用于差分求角速度 */
+static float s_rate_dps = 0.0f;      /* 滤波后的摆杆角速度 (deg/s) */
+static uint8_t s_angle_inited = 0U;  /* 首帧初始化标志，防止开机第一拍产生假角速度尖峰 */
 
+/**
+ * @brief 将角度规范化折叠到 [-180°, +180°] 区间
+ */
 static float wrap_deg_180(float deg)
 {
     while (deg > 180.0f)
@@ -21,6 +32,9 @@ static float wrap_deg_180(float deg)
     return deg;
 }
 
+/**
+ * @brief 初始化角度解算内部状态
+ */
 void mw_attitude_init(attitude_state_t *att)
 {
     if (att)
@@ -33,6 +47,10 @@ void mw_attitude_init(attitude_state_t *att)
     s_angle_inited = 0U;
 }
 
+/**
+ * @brief 上电快速采样建立滤波初值，验证 PA4 ADC 通道可用
+ * @note  本函数故意不修改 params->zero_angle_deg，从而保留用户存在 Flash 里的竖直零点
+ */
 int8_t mw_attitude_calibrate(attitude_state_t *att)
 {
     const uint16_t sample_cnt = 20U;
@@ -75,6 +93,9 @@ int8_t mw_attitude_calibrate(attitude_state_t *att)
     return 0;
 }
 
+/**
+ * @brief 固定 5ms 周期采集并更新角度/角速度输出
+ */
 int8_t mw_attitude_update_5ms(attitude_state_t *att, const ctrl_params_t *params)
 {
     if (att == NULL || params == NULL)
@@ -102,8 +123,10 @@ int8_t mw_attitude_update_5ms(attitude_state_t *att, const ctrl_params_t *params
     }
     else
     {
+        /* 一阶低通滤除电刷接触及电机开关带来的高频毛刺 */
         s_raw_deg = ANGLE_LPF_ALPHA * raw_deg_instant + (1.0f - ANGLE_LPF_ALPHA) * s_raw_deg;
 
+        /* 固定步长差分 (除以 0.005s) 得到瞬时角速度，再经低通供直立环 D 项使用 */
         float inst_rate_dps = (s_raw_deg - s_prev_deg) / CTRL_DT_S;
         s_prev_deg = s_raw_deg;
         s_rate_dps = GYRO_LPF_ALPHA * inst_rate_dps + (1.0f - GYRO_LPF_ALPHA) * s_rate_dps;
@@ -116,6 +139,9 @@ int8_t mw_attitude_update_5ms(attitude_state_t *att, const ctrl_params_t *params
     return 0;
 }
 
+/**
+ * @brief 返回扣减零点偏移前的原始角度 (deg)，用于一键零点标定
+ */
 float mw_attitude_get_raw_pendulum_deg(const attitude_state_t *att)
 {
     if (att == NULL)

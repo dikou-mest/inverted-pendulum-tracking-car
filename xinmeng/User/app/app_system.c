@@ -1,10 +1,17 @@
+/**
+ * @file    app_system.c
+ * @brief   应用层总控逻辑：参数管理、人机交互（按键/OLED/蜂鸣器/LED）、蓝牙命令调度
+ * @note    系统前后台职责划分：
+ *          - 前台 (TIM6 5ms 中断): 按键采样、ADC 角度读取与滤波、8路循迹读取、倒立摆与底盘闭环控制；
+ *          - 后台 (main while 循环调用 system_update): 非阻塞声光状态指示、按键事件消费、串口收发与 OLED 刷新。
+ */
 #include "app_system.h"
 #include "app_config.h"
+#include "hal_angle.h"
 #include "hal_encoder.h"
 #include "hal_flash.h"
 #include "hal_gpio.h"
 #include "hal_motor.h"
-#include "hal_angle.h"
 #include "hal_oled.h"
 #include "hal_track.h"
 #include "hal_uart.h"
@@ -22,6 +29,9 @@ pendulum_ctrl_state_t g_ctrl_state = { 0 };
 
 static sys_state_t s_last_observed_state = SYS_STATE_INIT;
 
+/**
+ * @brief 恢复所有控制参数为 app_config.h 中的出厂默认值
+ */
 static void load_default_params(ctrl_params_t *p)
 {
     p->upright_kp = DEFAULT_UPRIGHT_KP;
@@ -37,6 +47,9 @@ static void load_default_params(ctrl_params_t *p)
     p->lap_distance_mm = DEFAULT_LAP_DISTANCE_MM;
 }
 
+/**
+ * @brief 触发指定时长的非阻塞蜂鸣器响铃（由主循环定时自动关闭）
+ */
 static void trigger_beep_ms(uint32_t duration_ms)
 {
     uint32_t now = HAL_GetTick();
@@ -44,6 +57,11 @@ static void trigger_beep_ms(uint32_t duration_ms)
     hal_buzzer_set(1U);
 }
 
+/**
+ * @brief 在 OLED 调参页调整当前光标选中的控制参数或运行模式
+ * @param dir    增减方向：>=0 为增大，<0 为减小
+ * @param coarse 步长模式：1=粗调（×5 步长），0=微调（×1 步长）
+ */
 static void adjust_selected_param(int8_t dir, uint8_t coarse)
 {
     float mul = coarse ? 5.0f : 1.0f;
@@ -65,7 +83,7 @@ static void adjust_selected_param(int8_t dir, uint8_t coarse)
         g_ctrl_params.arm_pos_kp += 0.05f * factor;
         if (g_ctrl_params.arm_pos_kp < 0.0f)
         {
-            g_ctrl_params.arm_pos_kp = 0.0f;
+            g_ctrl_params.arm_pos_kp = 0.0f; /* 位置回中增益最低限制为 0 */
         }
         break;
     case 4U:
@@ -94,6 +112,7 @@ static void adjust_selected_param(int8_t dir, uint8_t coarse)
         }
         break;
     case 11U:
+        /* 索引 11 对应运行模式开关：在循迹与纯平衡之间切换 */
         g_sys_status.run_mode = (g_sys_status.run_mode == RUN_MODE_TRACK)
                                     ? RUN_MODE_BALANCE
                                     : RUN_MODE_TRACK;
@@ -102,9 +121,13 @@ static void adjust_selected_param(int8_t dir, uint8_t coarse)
     default:
         break;
     }
-    g_sys_status.flash_saved_flag = 0U;
+    g_sys_status.flash_saved_flag = 0U; /* 参数被修改后清除“已保存”星号标记 */
 }
 
+/**
+ * @brief 尝试启动平衡/循迹控制
+ * @note  仅当传感器正常、未进入电位器电气死区且摆杆已手动扶正到 ±38° 内时才允许发车
+ */
 uint8_t system_request_start(void)
 {
     if (g_sys_status.sensor_fault || g_attitude.in_deadzone)
@@ -114,7 +137,7 @@ uint8_t system_request_start(void)
     }
     if (fabsf(g_attitude.pendulum_angle_deg) >= PENDULUM_FALL_ANGLE_DEG)
     {
-        /* 摆杆未扶正时拒绝发车并短鸣提示 */
+        /* 摆杆未扶正时拒绝发车并短鸣提示，防止一上电电机猛抽 */
         trigger_beep_ms(PROMPT_BEEP_SHORT_MS);
         return 0U;
     }
@@ -124,14 +147,21 @@ uint8_t system_request_start(void)
     return 1U;
 }
 
+/**
+ * @brief 紧急停机（关闭电机逻辑在下一个 5ms 中断生效，同时记录 STOP 状态）
+ */
 void system_request_stop(void)
 {
     g_sys_status.state = SYS_STATE_STOP;
     trigger_beep_ms(PROMPT_STOP_MS);
 }
 
+/**
+ * @brief 消费所有按键短按/长按事件并分发到菜单/校准/起停动作
+ */
 static void handle_keys(void)
 {
+    /* KEY1 短按：运行中则急停，否则校验安全条件后发车 */
     if (hal_key_take_short(KEY_1))
     {
         if (g_sys_status.state == SYS_STATE_RUNNING)
@@ -144,12 +174,14 @@ static void handle_keys(void)
         }
     }
 
+    /* KEY2 短按：循环切换 OLED 界面 (HOME -> PARAMS -> SENSOR) */
     if (hal_key_take_short(KEY_2))
     {
         g_sys_status.screen_mode = (screen_mode_t)((g_sys_status.screen_mode + 1U) % 3U);
         hal_oled_clear();
     }
 
+    /* KEY2 长按：在调参页内循环选中下一个参数项 (共 12 项) */
     if (hal_key_take_long(KEY_2))
     {
         if (g_sys_status.screen_mode == SCREEN_MODE_PARAMS)
@@ -158,6 +190,7 @@ static void handle_keys(void)
         }
     }
 
+    /* KEY3 短按：调参页为参数微调(+)，非调参页为一键标定竖直零点并清空里程 */
     if (hal_key_take_short(KEY_3))
     {
         if (g_sys_status.screen_mode == SCREEN_MODE_PARAMS)
@@ -166,7 +199,6 @@ static void handle_keys(void)
         }
         else
         {
-            /* 一键标定当前位置为机械直立零点，并清空里程 */
             g_ctrl_params.zero_angle_deg = mw_attitude_get_raw_pendulum_deg(&g_attitude);
             g_ctrl_state.odom_distance_mm = 0.0f;
             g_ctrl_state.corner_count = 0U;
@@ -176,6 +208,7 @@ static void handle_keys(void)
         }
     }
 
+    /* KEY3 长按：调参页为参数粗调(+5倍)，非调参页为切换 循迹/纯平衡 模式 */
     if (hal_key_take_long(KEY_3))
     {
         if (g_sys_status.screen_mode == SCREEN_MODE_PARAMS)
@@ -191,6 +224,7 @@ static void handle_keys(void)
         }
     }
 
+    /* KEY4 短按：调参页为参数微调(-)，非调参页为从 Flash 重载历史参数 */
     if (hal_key_take_short(KEY_4))
     {
         if (g_sys_status.screen_mode == SCREEN_MODE_PARAMS)
@@ -212,6 +246,7 @@ static void handle_keys(void)
         }
     }
 
+    /* KEY4 长按：任意页面均可将当前所有参数写入 Flash 末页持久化 */
     if (hal_key_take_long(KEY_4))
     {
         g_sys_status.flash_saved_flag = hal_flash_save_params(&g_ctrl_params);
@@ -227,10 +262,14 @@ static void handle_keys(void)
     }
 }
 
+/**
+ * @brief 根据系统状态变化与运行模式更新蜂鸣器响铃与板载 LED 闪烁节奏
+ */
 static void update_audio_visual_prompts(void)
 {
     uint32_t now = g_sys_status.tick_ms;
 
+    /* 状态边沿变化提示音 */
     if (g_sys_status.state != s_last_observed_state)
     {
         if (g_sys_status.state == SYS_STATE_RUNNING)
@@ -246,6 +285,7 @@ static void update_audio_visual_prompts(void)
         s_last_observed_state = g_sys_status.state;
     }
 
+    /* 蜂鸣器非阻塞到时关闭 */
     if ((int32_t)(g_sys_status.buzzer_until_ms - now) > 0)
     {
         hal_buzzer_set(1U);
@@ -255,6 +295,7 @@ static void update_audio_visual_prompts(void)
         hal_buzzer_set(0U);
     }
 
+    /* LED 节奏：运行中常亮，异常/倾倒/完赛快闪(200ms)，待机慢闪(1000ms) */
     switch (g_sys_status.state)
     {
     case SYS_STATE_RUNNING:
@@ -279,6 +320,9 @@ static void update_audio_visual_prompts(void)
     }
 }
 
+/**
+ * @brief 系统总初始化入口（由 main() 在 CubeMX 外设初始化完成后调用）
+ */
 void system_init(void)
 {
     memset(&g_sys_status, 0, sizeof(g_sys_status));
@@ -286,7 +330,7 @@ void system_init(void)
     g_sys_status.screen_mode = SCREEN_MODE_HOME;
     s_last_observed_state = SYS_STATE_INIT;
 
-    /* 提升 SysTick 优先级高于 TIM6(2)，确保 TIM6 内 ADC 超时计时正常工作 */
+    /* 提升 SysTick 优先级高于 TIM6(2)，确保 TIM6 内 HAL_GetTick/ADC 超时计时正常工作 */
     HAL_NVIC_SetPriority(SysTick_IRQn, 0U, 0U);
 
     load_default_params(&g_ctrl_params);
@@ -330,10 +374,13 @@ void system_init(void)
     trigger_beep_ms(g_sys_status.sensor_fault ? PROMPT_STOP_MS : PROMPT_START_MS);
     s_last_observed_state = g_sys_status.state;
 
-    /* 启动 5ms 固定周期控制中断 (TIM6) */
+    /* 最后再使能 TIM6 5ms 周期中断，保证所有底层与全局状态已就绪 */
     mw_interrupt_init();
 }
 
+/**
+ * @brief 主循环非实时任务更新入口
+ */
 void system_update(void)
 {
     static uint32_t s_last_oled_ms = 0U;
@@ -344,6 +391,7 @@ void system_update(void)
     update_audio_visual_prompts();
     hal_uart_poll_commands(&g_ctrl_params, &g_attitude, &g_ctrl_state, &g_track, &g_sys_status);
 
+    /* 按 100ms 固定间隔刷新 OLED，避免软件 I2C 占满 CPU 或频繁阻塞蓝牙收发 */
     if ((g_sys_status.tick_ms - s_last_oled_ms) >= OLED_REFRESH_MS)
     {
         s_last_oled_ms = g_sys_status.tick_ms;

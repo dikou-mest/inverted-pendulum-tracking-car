@@ -1,3 +1,17 @@
+/**
+ * @file    mw_pendulum_ctrl.c
+ * @brief   倒立摆串级平衡控制 + 底盘差速循迹速度闭环 + 安全保护实现
+ * @note    控制结构总览：
+ *          1. 倒立摆通道 (串级控制，TIM1_CH3/PE13 驱动 + TIM8/PC6-PC7 编码器测速)：
+ *             - 外环 (直立 PID + 位置 P): 倾角 θ + 积分 ∫θ + 角速度 ω + 水平臂位置 P -> 目标转速 target_cps；
+ *             - 内环 (速度 PI): (target_cps - TIM8实测转速) -> 输出倒立摆电机 PWM (-10000~10000)。
+ *          2. 底盘循迹通道 (RUN_MODE_TRACK 模式生效，RUN_MODE_BALANCE 下保持静止)：
+ *             - 转向外环 (PD): 8路赛道偏差 line_error -> 左右轮差速偏移 turn_diff_mm_s；
+ *             - 轮速内环 (前馈+PI): TIM2/TIM4 测速闭环输出左右轮 PWM。
+ *          3. 安全与完赛判定：
+ *             - |θ| > PENDULUM_FALL_ANGLE_DEG (38°) 立即切断所有电机转入 SYS_STATE_FALLEN；
+ *             - 循迹模式下通过 >=4 个直角弯且里程达一圈目标 (或超过 3200mm 压终点横线) 自动完赛停车。
+ */
 #include "mw_pendulum_ctrl.h"
 #include "app_config.h"
 #include "hal_encoder.h"
@@ -5,13 +19,16 @@
 #include <math.h>
 #include <string.h>
 
-static float s_angle_err_sum = 0.0f;
-static float s_vel_err_integral = 0.0f;
-static float s_wheel_err_sum_l = 0.0f;
-static float s_wheel_err_sum_r = 0.0f;
-static float s_prev_line_err = 0.0f;
-static uint32_t s_last_corner_ms = 0U;
+static float s_angle_err_sum = 0.0f;     /* 外环倾角积分累积 */
+static float s_vel_err_integral = 0.0f;  /* 倒立摆内环速度误差积分累积 */
+static float s_wheel_err_sum_l = 0.0f;   /* 底盘左轮速度环积分累积 */
+static float s_wheel_err_sum_r = 0.0f;   /* 底盘右轮速度环积分累积 */
+static float s_prev_line_err = 0.0f;     /* 上一拍循迹偏差，用于转向 PD 的 D 项 */
+static uint32_t s_last_corner_ms = 0U;   /* 上一次检测到直角弯的时间戳 (消抖冷却用) */
 
+/**
+ * @brief 浮点限幅工具函数
+ */
 static float clamp_f(float val, float min_v, float max_v)
 {
     if (val > max_v)
@@ -25,6 +42,9 @@ static float clamp_f(float val, float min_v, float max_v)
     return val;
 }
 
+/**
+ * @brief 32 位整型限幅工具函数
+ */
 static int32_t clamp_i32(int32_t val, int32_t min_v, int32_t max_v)
 {
     if (val > max_v)
@@ -38,11 +58,17 @@ static int32_t clamp_i32(int32_t val, int32_t min_v, int32_t max_v)
     return val;
 }
 
+/**
+ * @brief 初始化控制模块
+ */
 void mw_pendulum_ctrl_init(pendulum_ctrl_state_t *ctrl)
 {
     mw_pendulum_ctrl_reset(ctrl);
 }
 
+/**
+ * @brief 重置所有内部积分器、状态计时并清零硬件编码器与电机输出
+ */
 void mw_pendulum_ctrl_reset(pendulum_ctrl_state_t *ctrl)
 {
     if (ctrl)
@@ -59,8 +85,16 @@ void mw_pendulum_ctrl_reset(pendulum_ctrl_state_t *ctrl)
     hal_motor_stop_all();
 }
 
+/**
+ * @brief 单轮速度前馈 + PI 闭环控制器
+ * @param target_mm_s 目标轮速 (mm/s)
+ * @param actual_mm_s 实测轮速 (mm/s)
+ * @param err_sum     对应轮子的积分状态指针
+ * @return 经安全限幅的 PWM 占空比 (-MOTOR_PWM_SAFE_MAX ~ +MOTOR_PWM_SAFE_MAX)
+ */
 static int32_t compute_wheel_pi(float target_mm_s, float actual_mm_s, float *err_sum)
 {
+    /* 静止死区清理：目标与实测速度极小时清积分并输出 0，避免静止嗡鸣 */
     if (fabsf(target_mm_s) < 1.0f && fabsf(actual_mm_s) < 5.0f)
     {
         *err_sum = 0.0f;
@@ -74,6 +108,9 @@ static int32_t compute_wheel_pi(float target_mm_s, float actual_mm_s, float *err
     return (int32_t)clamp_f(pwm_f, -(float)MOTOR_PWM_SAFE_MAX, (float)MOTOR_PWM_SAFE_MAX);
 }
 
+/**
+ * @brief 5ms 固定周期闭环控制步进函数
+ */
 void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
                                const ctrl_params_t *params,
                                const attitude_state_t *att,
@@ -85,7 +122,7 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         return;
     }
 
-    /* 1. 读取三路编码器：TIM2(左轮), TIM4(右轮), TIM8(倒立摆电机) */
+    /* 1. 无论是否发车，均持续读取三路正交编码器以刷新轮速与摆杆电机速度观测值 */
     int16_t dl = hal_encoder_get_left_delta();
     int16_t dr = hal_encoder_get_right_delta();
     int16_t dp = hal_encoder_get_pendulum_delta();
@@ -106,6 +143,7 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
                                (1.0f - PENDULUM_SPEED_FILTER_ALPHA) * ctrl->pendulum_speed_cps;
     ctrl->forward_speed = 0.5f * (ctrl->wheel_speed_l + ctrl->wheel_speed_r);
 
+    /* 非运行态下：强制关断三路电机输出并重置积分器，避免待机时积分漂移 */
     if (sys->state != SYS_STATE_RUNNING)
     {
         hal_motor_stop_all();
@@ -135,7 +173,7 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         return;
     }
 
-    /* 3. 累计里程与正方形直角弯/一圈自动停车判定（纯平衡模式下禁用计圈与自动停车） */
+    /* 3. 累计发车计时、行进里程及正方形一圈完赛判定（仅循迹模式启用） */
     ctrl->run_time_ms += CTRL_PERIOD_MS;
     ctrl->odom_distance_mm += 0.5f * ((float)dl + (float)dr) * mm_per_cnt;
 
@@ -163,9 +201,11 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         }
     }
 
-    /* 4. 串级外环 (5ms)：摆杆倾角 PID + 水平臂位置 P -> 输出目标转速 (counts/s)
-     * 物理关系：角加速度与力矩成正比，对倾角引入积分项使静态微倾产生持续加速；
-     *           当臂偏离零点 > 0 时，叠加 +arm_pos_kp*pos 使臂先微前冲诱发反向倾角，再回中 */
+    /* 4. 串级外环 (5ms)：摆杆倾角 PID + 水平臂位置 P -> 输出电机目标转速 (counts/s)
+     *    物理含义：
+     *    - 当摆杆前倾 (angle > 0) 时，给出正目标转速使其朝同方向加速追赶产生反向惯性矩扶正；
+     *    - 倾角积分项保证静差下仍能提供持续角加速度；
+     *    - arm_pos_kp * pos > 0 时，先让电机略向前冲诱发反向微倾，从而逐步牵引摆臂回零（设 0 可自由旋转）。 */
     s_angle_err_sum = clamp_f(s_angle_err_sum + att->pendulum_angle_deg,
                               -PENDULUM_ANGLE_INT_MAX, PENDULUM_ANGLE_INT_MAX);
 
@@ -177,7 +217,7 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
     ctrl->pendulum_target_cps = target_cps;
     ctrl->upright_pwm = (int32_t)target_cps;
 
-    /* 5. 串级内环 (5ms)：TIM8 编码器电机转速闭环 PI -> 输出 PWM */
+    /* 5. 串级内环 (5ms)：TIM8 编码器转速闭环 PI -> 驱动倒立摆电机 PWM */
     float vel_err = target_cps - ctrl->pendulum_speed_cps;
     s_vel_err_integral = clamp_f(s_vel_err_integral + vel_err,
                                  -PENDULUM_VEL_INT_MAX, PENDULUM_VEL_INT_MAX);
@@ -189,7 +229,7 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
     ctrl->motor_pwm_p = pwm_p;
     hal_motor_set_pendulum(pwm_p);
 
-    /* 6. 底盘左右轮 (A/B + TIM2/TIM4)：纯平衡模式原地静止，循迹模式走速度+差速循迹闭环 */
+    /* 6. 底盘左右轮驱动 (A/B + TIM2/TIM4)：纯平衡模式原地锁零；循迹模式执行差速+速度闭环 */
     float d_line = trk->line_error - s_prev_line_err;
     s_prev_line_err = trk->line_error;
 
@@ -208,6 +248,7 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
                                                    params->turn_kd * d_line);
         ctrl->turn_pwm = (int32_t)turn_diff_mm_s;
 
+        /* 差速分配：左轮基准 + turn_diff，右轮基准 - turn_diff（若极性反改 TURN_OUTPUT_SIGN） */
         float target_vl = params->base_speed_mm_s + turn_diff_mm_s;
         float target_vr = params->base_speed_mm_s - turn_diff_mm_s;
 
