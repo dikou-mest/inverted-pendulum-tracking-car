@@ -55,11 +55,11 @@
 
 ## 模块单元测试（`User/test/test_module.c`）
 
-仿照 `car_v1.0` 的 `cyt4bb7_test(type)` 框架：在 `app_config.h` 中打开 `APP_TEST_ENABLE` 并填写 `APP_TEST_TYPE`，上电后 `main()` 会跳过 `system_init()`（**不启动 TIM6 5ms 闭环中断**），主循环每次调用一步 `app_test_run()`，测试日志经 `USART2 (PA2/PA3, 230400 8N1)` 输出。测试完毕把 `APP_TEST_ENABLE` 改回 `0` 即恢复整车正常模式。
+仿照 `car_v1.0` 的 `cyt4bb7_test(type)` 框架：在 `app_config.h` 中打开 `APP_TEST_ENABLE` 并填写 `APP_TEST_TYPE`，上电后 `main()` 会跳过 `system_init()`（**不启动 TIM6 5ms 闭环中断**），主循环每次调用一步 `app_test_run()`。测试日志（含按键事件日志）同时输出到 **USART1 (`PA9`=TX, `115200 8N1`，测试主控制台，接 USB-TTL 查看)** 与 USART2 (`PA2/PA3`, `230400`，蓝牙日志镜像)；`TEST_UART` 的收发表在 `USART1 PA9=TX / PA10=RX` 上完成。测试完毕把 `APP_TEST_ENABLE` 改回 `0` 即恢复整车正常模式。
 
 | `APP_TEST_TYPE` | 枚举名 | 测试对象 | 测试内容 |
 | :---: | :--- | :--- | :--- |
-| 1 | `TEST_UART` | USART2 蓝牙串口 | 周期打印心跳；轮询指令解析器，发 `MODE=0` / `TEL=1` 可看应答 |
+| 1 | `TEST_UART` | USART1 (PA9 TX / PA10 RX) | 115200 8N1：每 500ms 经 PA9 发心跳；轮询 PA10 逐字节回显到 PA9，收到整行抄送 USART2 日志 |
 | 2 | `TEST_LED` | 板载 LED (PB15) | 250ms 翻转亮灭并打印状态 |
 | 3 | `TEST_KEY` | 4 路按键 (PC0~PC3) | 5ms 扫描消抖，打印 `KEYx SHORT` / `KEYx LONG` 事件 |
 | 4 | `TEST_BUZZER` | 蜂鸣器 (PA7) | 每 300ms 切换鸣响/静音 |

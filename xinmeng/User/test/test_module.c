@@ -21,6 +21,7 @@
 #include "mw_attitude.h"
 #include "mw_interrupt.h"
 #include "mw_pendulum_ctrl.h"
+#include "usart.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,17 +30,34 @@
 /* ================================ 通用日志与参数辅助 ================================ */
 
 /**
- * @brief 格式化字符串并经蓝牙调试串口 USART2 输出（替代 printf，避免 microlib 依赖）
+ * @brief 经 USART1 (PA9=TX, 115200 8N1) 发送指定长度字符串（测试主控制台）
+ * @note  128 字节约需 11.1ms 发送时间，超时给足 100ms，防止长日志被截断
+ */
+static void test_send_uart1(const char *str, uint16_t len)
+{
+    HAL_UART_Transmit(&huart1, (const uint8_t *)str, len, 100U);
+}
+
+/**
+ * @brief 格式化字符串并同时输出到 USART1 (PA9, 115200) 与 USART2 (PA2, 230400) 日志口
+ * @note  测试数据从 PA9 接 USB-TTL 即可查看；USART2 保留蓝牙/原调试口镜像输出
  */
 static void test_log(const char *fmt, ...)
 {
     char buf[128]; /* 单行日志格式化缓冲 */
     va_list ap;
+    uint16_t len;
 
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    hal_uart_send_string(buf);
+
+    len = (uint16_t)strlen(buf);
+    if (len > 0U)
+    {
+        test_send_uart1(buf, len); /* 测试主控制台 USART1 (PA9) */
+        hal_uart_send_string(buf); /* 镜像到 USART2 日志口 */
+    }
 }
 
 /**
@@ -61,35 +79,63 @@ static void test_load_default_params(ctrl_params_t *p)
     p->lap_distance_mm = DEFAULT_LAP_DISTANCE_MM;
 }
 
-/* ================================ 1. USART2 调试串口测试 ================================ */
+/* ================================ 1. USART1 (PA9/PA10) 调试串口测试 ================================ */
 
 /**
- * @brief 周期性打印心跳，同时轮询解析上位机指令（发送 MODE=0 / TEL=1 等可看到应答）
+ * @brief 测试 USART1：PA9=TX, PA10=RX, 115200 8N1（外接 USB-TTL 或另一块板）
+ * @note  每 500ms 经 PA9 发一条心跳；轮询 PA10 的 RXNE 接收字节并原样回显到 PA9，
+ *        收到换行后把整行抄送到 USART2 (test_log) 便于双口对照
  */
 static void test_uart(void)
 {
     static uint8_t init_flag = 0U;
     static uint32_t last_ms = 0U;
+    static char rx_line[64]; /* PA10 收到的一行缓冲 */
+    static uint8_t rx_len = 0U; /* 已收字符数 */
+    const char *banner = "\r\n=== TEST_UART: USART1 PA9(TX)/PA10(RX) 115200 8N1 ===\r\n"; /* PA9 启动横幅 */
 
     if (!init_flag)
     {
-        hal_uart_init();
-        memset(&g_sys_status, 0, sizeof(g_sys_status));
-        test_load_default_params(&g_ctrl_params);
-        test_log("\r\n=== TEST_UART: USART2 PA2/PA3 230400 8N1 ===\r\n");
-        test_log("send MODE=0 or TEL=1 to check RX\r\n");
+        HAL_UART_Transmit(&huart1, (const uint8_t *)banner, (uint16_t)strlen(banner), 20U);
+        test_log("\r\n=== TEST_UART: USART1 PA9(TX)/PA10(RX) 115200 8N1 ===\r\n");
+        test_log("connect USB-TTL (RX<-PA9, TX->PA10, GND), echo received bytes\r\n");
         init_flag = 1U;
         last_ms = HAL_GetTick();
     }
 
-    /* 刷新主循环时间戳后交给串口指令解析器（MODE=/TEL=/ZERO/STOP 等） */
-    g_sys_status.tick_ms = HAL_GetTick();
-    hal_uart_poll_commands(&g_ctrl_params, &g_attitude, &g_ctrl_state, &g_track, &g_sys_status);
+    /* 轮询 PA10 接收：逐字节回显到 PA9，整行结束再抄送到 USART2 日志 */
+    while (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_RXNE) != RESET)
+    {
+        uint8_t ch = (uint8_t)(huart1.Instance->DR & 0xFFU); /* 读 SR 后读 DR，同时清 RXNE/ORE */
+        HAL_UART_Transmit(&huart1, &ch, 1U, 5U);             /* 原样回显到 PA9 */
+        if (ch == '\r' || ch == '\n')
+        {
+            if (rx_len > 0U)
+            {
+                rx_line[rx_len] = '\0';
+                test_log("USART1 RX: %s\r\n", rx_line);
+                rx_len = 0U;
+            }
+        }
+        else if (rx_len < (sizeof(rx_line) - 1U))
+        {
+            rx_line[rx_len++] = (char)ch;
+        }
+        else
+        {
+            rx_len = 0U; /* 超长丢行保护 */
+        }
+    }
 
+    /* 每 500ms 经 PA9 发一条心跳，并在 USART2 日志中提示已发送 */
     if ((HAL_GetTick() - last_ms) >= 500U)
     {
+        char msg[64]; /* PA9 心跳文本 */
+        int n;
         last_ms = HAL_GetTick();
-        test_log("UART2 TX OK, tick=%lu ms\r\n", (unsigned long)last_ms);
+        n = snprintf(msg, sizeof(msg), "USART1(PA9/PA10) TX OK, tick=%lu ms\r\n", (unsigned long)last_ms);
+        HAL_UART_Transmit(&huart1, (const uint8_t *)msg, (uint16_t)n, 20U);
+        test_log("UART1 sent tick=%lu ms\r\n", (unsigned long)last_ms);
     }
     HAL_Delay(1U);
 }
@@ -136,6 +182,7 @@ static void test_key(void)
     {
         hal_gpio_init();
         test_log("\r\n=== TEST_KEY: KEY1~KEY4 (PC0~PC3) ===\r\n");
+        test_log("press keys to see SHORT/LONG events\r\n");
         init_flag = 1U;
     }
 
@@ -209,7 +256,7 @@ static void test_angle_adc(void)
         last_ms = HAL_GetTick();
         if (hal_angle_read_raw_avg(&raw) == 0)
         {
-            test_log("ADC=%4u V=%.3f Ang=%+7.2f%s\r\n",
+            test_log("%4u ,%.3f ,%+7.2f%s\r\n",
                      (unsigned)raw,
                      hal_angle_adc_to_voltage(raw),
                      hal_angle_adc_to_deg(raw),

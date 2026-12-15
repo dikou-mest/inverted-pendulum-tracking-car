@@ -4,7 +4,9 @@
  * @note    使用方式：
  *          1. 在 app_config.h 中设置 APP_TEST_ENABLE = 1，并把 APP_TEST_TYPE 改为要跑的测试编号；
  *          2. 编译下载后主循环会每拍调用一次 app_test_run()，各测试函数内部用 static init_flag
- *             完成一次性初始化，并通过 USART2 (PA2/PA3, 230400bps) 打印测试数据；
+ *             完成一次性初始化；测试日志同时输出到 USART1 (PA9=TX, 115200bps，测试主控制台，
+ *             接 USB-TTL 查看) 与 USART2 (PA2/PA3, 230400bps，蓝牙日志镜像)，其中 TEST_UART
+ *             的收发在 USART1 PA9/PA10 上完成；
  *          3. 测完把 APP_TEST_ENABLE 改回 0 即恢复整车正常模式（system_init + TIM6 5ms 闭环）。
  *
  *          单元测试模式下 main() 不会调用 system_init()，因此 TIM6 5ms 闭环中断不会启动，
@@ -21,7 +23,7 @@
 typedef enum
 {
     TEST_NONE = 0,             /* 正常整车模式（不执行单元测试） */
-    TEST_UART = 1,             /* USART2 串口发送 + 上位机指令解析（MODE= / TEL= 等）测试 */
+    TEST_UART = 1,             /* USART1 (PA9=TX, PA10=RX, 115200) 心跳 + 回显收发测试 */
     TEST_LED = 2,              /* 板载 LED (PB15) 闪烁测试 */
     TEST_KEY = 3,              /* 4 路独立按键 (PC0~PC3) 消抖与短/长按事件测试 */
     TEST_BUZZER = 4,           /* 有源蜂鸣器 (PA7，低电平触发) 间歇发声测试 */
