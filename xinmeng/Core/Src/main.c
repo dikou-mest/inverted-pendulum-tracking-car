@@ -26,7 +26,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "app_config.h"
 #include "app_system.h"
+#include "test_module.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -101,7 +103,11 @@ int main(void)
   MX_ADC1_Init();
   MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
+#if (APP_TEST_ENABLE != 0)
+  /* 单元测试模式：跳过 system_init()（不启动 TIM6 闭环中断），由主循环运行 test_module.c 中选定测试 */
+#else
   system_init();
+#endif
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -111,7 +117,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+#if (APP_TEST_ENABLE != 0)
+    app_test_run((test_type_t)APP_TEST_TYPE); /* 每次主循环推进一步当前选定的模块自检项 */
+#else
     system_update();
+#endif
   }
   /* USER CODE END 3 */
 }

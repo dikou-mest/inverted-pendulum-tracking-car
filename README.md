@@ -24,6 +24,8 @@
   - `hal_gpio.c/.h`：LED、低电平触发蜂鸣器、4 按键消抖扫描
   - `hal_uart.c/.h`：蓝牙串口 `USART2` 收发与调试指令解析
   - `hal_flash.c/.h`：片内 Flash 末页（`0x0807F800`）参数掉电保存
+- `xinmeng/User/test/`（模块单元测试）：
+  - `test_module.c/.h`：分模块硬件自检框架，统一入口 `app_test_run(test_type_t)`，仿 `car_v1.0` 的 `cyt4bb7_test(type)` 用法
 
 ## 硬件引脚分配
 
@@ -50,3 +52,27 @@
   - `START` / `STOP` / `ZERO` / `SAVE`
   - `MODE=0`（循迹） / `MODE=1`（纯平衡）
   - `P1=` / `I1=` / `D1=` / `POS=` / `P2=` / `I2=` / `P3=` / `D3=` / `SPD=` / `TEL=1`
+
+## 模块单元测试（`User/test/test_module.c`）
+
+仿照 `car_v1.0` 的 `cyt4bb7_test(type)` 框架：在 `app_config.h` 中打开 `APP_TEST_ENABLE` 并填写 `APP_TEST_TYPE`，上电后 `main()` 会跳过 `system_init()`（**不启动 TIM6 5ms 闭环中断**），主循环每次调用一步 `app_test_run()`，测试日志经 `USART2 (PA2/PA3, 230400 8N1)` 输出。测试完毕把 `APP_TEST_ENABLE` 改回 `0` 即恢复整车正常模式。
+
+| `APP_TEST_TYPE` | 枚举名 | 测试对象 | 测试内容 |
+| :---: | :--- | :--- | :--- |
+| 1 | `TEST_UART` | USART2 蓝牙串口 | 周期打印心跳；轮询指令解析器，发 `MODE=0` / `TEL=1` 可看应答 |
+| 2 | `TEST_LED` | 板载 LED (PB15) | 250ms 翻转亮灭并打印状态 |
+| 3 | `TEST_KEY` | 4 路按键 (PC0~PC3) | 5ms 扫描消抖，打印 `KEYx SHORT` / `KEYx LONG` 事件 |
+| 4 | `TEST_BUZZER` | 蜂鸣器 (PA7) | 每 300ms 切换鸣响/静音 |
+| 5 | `TEST_ANGLE_ADC` | WDD35D4 (PA4/ADC1_IN4) | 打印 12 次去极值平均 ADC、电压、机械角与死区标志 |
+| 6 | `TEST_ATTITUDE` | `mw_attitude` | 5ms 更新并打印滤波倾角、差分角速度、ADC、死区 |
+| 7 | `TEST_TRACK` | 8 路灰度循迹 | 打印位图、压线数、`line_error`、直角/横线/丢线标志 |
+| 8 | `TEST_ENCODER` | TIM2/TIM4/TIM8 编码器 | 100ms 窗口累计脉冲并换算左右轮 mm/s 与摆杆 counts/s |
+| 9 | `TEST_MOTOR` | TB6612 三路电机 | 依次驱动左/右/摆杆电机 +3000、-3000 各 0.6s 并停机循环，核查接线与极性 |
+| 10 | `TEST_OLED` | SSD1306 OLED | 显示字符集样例并动态刷新计数器/运行秒数 |
+| 11 | `TEST_FLASH` | 片内 Flash 末页 | 写入特征参数→回读逐字节比对→自动写回原备份（无旧记录则擦除页面），输出 PASS/FAIL |
+| 12 | `TEST_PEND_SPEED_PID` | 摆杆电机速度内环 | TIM8 测速 + PI 闭环跟踪 1500 counts/s，打印目标/实测/PWM |
+| 13 | `TEST_WHEEL_SPEED_PID` | 底盘左右轮速度环 | 左右轮以 `DEFAULT_BASE_SPEED_MM_S` 做前馈 + PI 闭环，打印轮速/PWM |
+| 14 | `TEST_PENDULUM_CTRL` | 倒立摆串级直立控制 | 软件 5ms 节拍走完整控制步（仅摆杆通道、底盘锁零），倾倒自动停机；**需先扶正摆杆再上电/复位** |
+| 15 | `TEST_PIT_5MS` | TIM6 5ms 中断 | 启动真实 `mw_interrupt_init()`，每秒统计 ISR 次数（应 ≈200Hz）并打印实时倾角 |
+
+> 注意：`TEST_MOTOR` / `TEST_WHEEL_SPEED_PID` 会驱动底盘轮，`TEST_PEND_SPEED_PID` / `TEST_PENDULUM_CTRL` 会驱动摆杆电机，测试前请架空车轮/摆杆或确认周围安全；`TEST_FLASH` 仅临时改写并自动恢复原参数。

@@ -15,6 +15,15 @@
 #define BLE_TELEMETRY_MS            50U     /* 蓝牙串口遥测自动上报间隔: 50ms (20Hz) */
 #define BLE_TELEMETRY_EN            0       /* 0: 上电默认关闭自动上报; 1: 开启自动上报 (也可串口发 TEL=1 动态开启) */
 
+/* ============================= 模块单元测试开关（User/test/test_module.c） ============================= */
+/* 0: 正常整车运行；1: 上电后直接运行 APP_TEST_TYPE 指定的单项模块自检（主循环调用 app_test_run）。
+ * 单元测试模式下 main() 会跳过 system_init()（不启动 TIM6 5ms 闭环中断），日志经 USART2(230400) 输出。 */
+#define APP_TEST_ENABLE             1
+/* 测试项编号（对应 test_module.h 中 test_type_t 枚举）：
+ * 1=UART  2=LED  3=KEY  4=BUZZER  5=ANGLE_ADC  6=ATTITUDE  7=TRACK  8=ENCODER
+ * 9=MOTOR 10=OLED 11=FLASH 12=PEND_SPEED_PID 13=WHEEL_SPEED_PID 14=PENDULUM_CTRL 15=PIT_5MS */
+#define APP_TEST_TYPE               1
+
 /* ============================= LED / 蜂鸣器 / 独立按键 ============================= */
 /* 用户板载状态指示 LED (PB15): 运行常亮，待机慢闪，停机/倒地/故障快闪 */
 #define LED1_PORT                   GPIOB

@@ -78,6 +78,7 @@ targets:
         - ../User/app
         - ../User/hal
         - ../User/mw
+        - ../User/test
       libList: []
     excludeList: []
     settings:

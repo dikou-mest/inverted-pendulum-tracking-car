@@ -1,0 +1,874 @@
+/**
+ * @file    test_module.c
+ * @brief   分模块硬件自检 / 单元测试实现（仿 car_v1.0 debug.c 的 cyt4bb7_test 框架）
+ * @note    约定：
+ *          - 每个 test_xxx() 每次调用只推进一步，首次调用用 static init_flag 完成模块初始化；
+ *          - 日志统一经 test_log() -> USART2 (230400bps) 输出，不依赖 printf/microlib；
+ *          - 5ms 节拍类测试用 HAL_Delay(5) 软件定时模拟（受 SysTick 粒度影响实际略大于 5ms，
+ *            仅用于验证功能与接线/极性，精确闭环调参请在正常模式或 TEST_PIT_5MS 下进行）。
+ */
+#include "test_module.h"
+#include "app_config.h"
+#include "app_system.h"
+#include "hal_angle.h"
+#include "hal_encoder.h"
+#include "hal_flash.h"
+#include "hal_gpio.h"
+#include "hal_motor.h"
+#include "hal_oled.h"
+#include "hal_track.h"
+#include "hal_uart.h"
+#include "mw_attitude.h"
+#include "mw_interrupt.h"
+#include "mw_pendulum_ctrl.h"
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ================================ 通用日志与参数辅助 ================================ */
+
+/**
+ * @brief 格式化字符串并经蓝牙调试串口 USART2 输出（替代 printf，避免 microlib 依赖）
+ */
+static void test_log(const char *fmt, ...)
+{
+    char buf[128]; /* 单行日志格式化缓冲 */
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    hal_uart_send_string(buf);
+}
+
+/**
+ * @brief 装载与 app_system.c load_default_params() 一致的出厂默认控制参数
+ */
+static void test_load_default_params(ctrl_params_t *p)
+{
+    memset(p, 0, sizeof(*p));
+    p->upright_kp = DEFAULT_UPRIGHT_KP;
+    p->upright_ki = DEFAULT_UPRIGHT_KI;
+    p->upright_kd = DEFAULT_UPRIGHT_KD;
+    p->arm_pos_kp = DEFAULT_ARM_POS_KP;
+    p->velocity_kp = DEFAULT_VELOCITY_KP;
+    p->velocity_ki = DEFAULT_VELOCITY_KI;
+    p->turn_kp = DEFAULT_TURN_KP;
+    p->turn_kd = DEFAULT_TURN_KD;
+    p->zero_angle_deg = DEFAULT_ZERO_ANGLE_DEG;
+    p->base_speed_mm_s = DEFAULT_BASE_SPEED_MM_S;
+    p->lap_distance_mm = DEFAULT_LAP_DISTANCE_MM;
+}
+
+/* ================================ 1. USART2 调试串口测试 ================================ */
+
+/**
+ * @brief 周期性打印心跳，同时轮询解析上位机指令（发送 MODE=0 / TEL=1 等可看到应答）
+ */
+static void test_uart(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+
+    if (!init_flag)
+    {
+        hal_uart_init();
+        memset(&g_sys_status, 0, sizeof(g_sys_status));
+        test_load_default_params(&g_ctrl_params);
+        test_log("\r\n=== TEST_UART: USART2 PA2/PA3 230400 8N1 ===\r\n");
+        test_log("send MODE=0 or TEL=1 to check RX\r\n");
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    /* 刷新主循环时间戳后交给串口指令解析器（MODE=/TEL=/ZERO/STOP 等） */
+    g_sys_status.tick_ms = HAL_GetTick();
+    hal_uart_poll_commands(&g_ctrl_params, &g_attitude, &g_ctrl_state, &g_track, &g_sys_status);
+
+    if ((HAL_GetTick() - last_ms) >= 500U)
+    {
+        last_ms = HAL_GetTick();
+        test_log("UART2 TX OK, tick=%lu ms\r\n", (unsigned long)last_ms);
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 2. LED 测试 ================================ */
+
+/**
+ * @brief PB15 电平每 250ms 翻转一次并打印状态
+ */
+static void test_led(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+    static uint8_t on = 0U;
+
+    if (!init_flag)
+    {
+        hal_gpio_init();
+        test_log("\r\n=== TEST_LED: PB15 ===\r\n");
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    if ((HAL_GetTick() - last_ms) >= 250U)
+    {
+        last_ms = HAL_GetTick();
+        on = (uint8_t)(on ? 0U : 1U);
+        hal_led_set(on);
+        test_log("LED %s\r\n", on ? "ON" : "OFF");
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 3. 按键测试 ================================ */
+
+/**
+ * @brief 每 5ms 扫描一次 4 路按键，打印短按/长按事件
+ */
+static void test_key(void)
+{
+    static uint8_t init_flag = 0U;
+
+    if (!init_flag)
+    {
+        hal_gpio_init();
+        test_log("\r\n=== TEST_KEY: KEY1~KEY4 (PC0~PC3) ===\r\n");
+        init_flag = 1U;
+    }
+
+    hal_key_scan_5ms();
+    for (uint8_t i = 0U; i < (uint8_t)KEY_NUM; i++)
+    {
+        key_id_t k = (key_id_t)i; /* 当前遍历到的按键编号 */
+        if (hal_key_take_short(k))
+        {
+            test_log("KEY%u SHORT\r\n", (unsigned)(i + 1U));
+        }
+        if (hal_key_take_long(k))
+        {
+            test_log("KEY%u LONG\r\n", (unsigned)(i + 1U));
+        }
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 4. 蜂鸣器测试 ================================ */
+
+/**
+ * @brief PA7 低电平触发蜂鸣器每 300ms 切换鸣响/静音
+ */
+static void test_buzzer(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+    static uint8_t on = 0U;
+
+    if (!init_flag)
+    {
+        hal_gpio_init();
+        test_log("\r\n=== TEST_BUZZER: PA7 low-active ===\r\n");
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    if ((HAL_GetTick() - last_ms) >= 300U)
+    {
+        last_ms = HAL_GetTick();
+        on = (uint8_t)(on ? 0U : 1U);
+        hal_buzzer_set(on);
+        test_log("BUZZER %s\r\n", on ? "ON" : "OFF");
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 5. WDD35D4 ADC 原始采集测试 ================================ */
+
+/**
+ * @brief 每 200ms 打印 PA4/ADC1_IN4 12 次去极值均值、电压、机械角与死区标志
+ */
+static void test_angle_adc(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+
+    if (!init_flag)
+    {
+        uint8_t adc_ok = (hal_angle_init() == 0) ? 1U : 0U; /* ADC 自校准 + 初次采样是否成功 */
+        test_log("\r\n=== TEST_ANGLE_ADC: WDD35D4 PA4/ADC1_IN4 ===\r\n");
+        test_log("hal_angle_init: %s\r\n", adc_ok ? "OK" : "FAIL");
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    if ((HAL_GetTick() - last_ms) >= 200U)
+    {
+        uint16_t raw = 0U; /* 本轮去极值平均后的 12 位 ADC 值 */
+        last_ms = HAL_GetTick();
+        if (hal_angle_read_raw_avg(&raw) == 0)
+        {
+            test_log("ADC=%4u V=%.3f Ang=%+7.2f%s\r\n",
+                     (unsigned)raw,
+                     hal_angle_adc_to_voltage(raw),
+                     hal_angle_adc_to_deg(raw),
+                     hal_angle_is_deadzone(raw) ? " DEADZONE!" : "");
+        }
+        else
+        {
+            test_log("ADC read FAIL\r\n");
+        }
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 6. 姿态解算（滤波角度 + 差分角速度）测试 ================================ */
+
+/**
+ * @brief 5ms 周期调用 mw_attitude_update_5ms，每 100ms 打印滤波后倾角与角速度
+ */
+static void test_attitude(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t log_div = 0U;
+    static ctrl_params_t params; /* 测试用参数副本（零点偏移取 0） */
+
+    if (!init_flag)
+    {
+        hal_angle_init();
+        mw_attitude_init(&g_attitude);
+        test_load_default_params(&params);
+        params.zero_angle_deg = 0.0f;
+        test_log("\r\n=== TEST_ATTITUDE: mw_attitude 5ms update ===\r\n");
+        test_log("calibrate: %s\r\n", (mw_attitude_calibrate(&g_attitude) == 0) ? "OK" : "FAIL");
+        init_flag = 1U;
+    }
+
+    if (mw_attitude_update_5ms(&g_attitude, &params) != 0)
+    {
+        test_log("attitude update FAIL\r\n");
+    }
+    else if (++log_div >= 20U)
+    {
+        log_div = 0U;
+        test_log("Ang=%+7.2f Gyr=%+8.1f dps ADC=%4u DZ=%u\r\n",
+                 g_attitude.pendulum_angle_deg,
+                 g_attitude.pendulum_gyro_dps,
+                 (unsigned)g_attitude.raw_adc,
+                 (unsigned)g_attitude.in_deadzone);
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 7. 8 路灰度循迹测试 ================================ */
+
+/**
+ * @brief 5ms 采样 8 路循迹，每 100ms 打印位图、压线数、偏差、直角/横线/丢线特征
+ */
+static void test_track(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+
+    if (!init_flag)
+    {
+        test_log("\r\n=== TEST_TRACK: PB5 PB4 PB3 PD7 PD2 PD0 PC11 PA8 ===\r\n");
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    hal_track_update(&g_track);
+
+    if ((HAL_GetTick() - last_ms) >= 100U)
+    {
+        char bits[9]; /* 8 路位图字符串（左->右） */
+        last_ms = HAL_GetTick();
+        for (uint8_t i = 0U; i < 8U; i++)
+        {
+            bits[i] = ((g_track.bits >> (7U - i)) & 1U) ? '1' : '0';
+        }
+        bits[8] = '\0';
+        test_log("Trk=%s cnt=%u err=%+.2f corner=%u cross=%u lost=%u\r\n",
+                 bits,
+                 (unsigned)g_track.active_count,
+                 g_track.line_error,
+                 (unsigned)g_track.corner_dir,
+                 (unsigned)g_track.cross_line,
+                 (unsigned)g_track.line_lost);
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 8. 三路编码器测试 ================================ */
+
+/**
+ * @brief 每 5ms 读清零三路编码器，按 100ms 窗口统计增量并换算左右轮线速度与摆杆电机转速
+ */
+static void test_encoder(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t div = 0U;
+    static int32_t acc_l = 0; /* 100ms 窗口左轮累计脉冲 */
+    static int32_t acc_r = 0; /* 100ms 窗口右轮累计脉冲 */
+    static int32_t acc_p = 0; /* 100ms 窗口摆杆电机累计脉冲 */
+
+    if (!init_flag)
+    {
+        hal_encoder_init();
+        test_log("\r\n=== TEST_ENCODER: TIM2(L) TIM4(R) TIM8(P) ===\r\n");
+        init_flag = 1U;
+    }
+
+    acc_l += hal_encoder_get_left_delta();
+    acc_r += hal_encoder_get_right_delta();
+    acc_p += hal_encoder_get_pendulum_delta();
+
+    if (++div >= 20U)
+    {
+        const float window_s = 0.1f; /* 统计窗口 20 * 5ms = 100ms */
+        const float mm_per_cnt = (float)(M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* 单脉冲对应轮面位移 mm */
+        div = 0U;
+        test_log("L:%+4ld (%+6.0fmm/s) R:%+4ld (%+6.0fmm/s) P:%+5ld (%+7.0f/s)\r\n",
+                 (long)acc_l, (float)acc_l * mm_per_cnt / window_s,
+                 (long)acc_r, (float)acc_r * mm_per_cnt / window_s,
+                 (long)acc_p, (float)acc_p / window_s);
+        acc_l = 0;
+        acc_r = 0;
+        acc_p = 0;
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 9. 三路电机开环测试 ================================ */
+
+/**
+ * @brief 电机测试步骤描述
+ */
+typedef enum
+{
+    MOTOR_CH_LEFT = 0, /* 底盘左轮 */
+    MOTOR_CH_RIGHT,    /* 底盘右轮 */
+    MOTOR_CH_PEND,     /* 倒立摆电机 */
+    MOTOR_CH_ALL       /* 全部停机 */
+} motor_test_ch_t;
+
+typedef struct
+{
+    motor_test_ch_t ch; /* 被驱动通道 */
+    int32_t duty;       /* 逻辑占空比 -10000~+10000 */
+    uint16_t hold_ms;   /* 保持时长 ms */
+    const char *desc;   /* 日志描述 */
+} motor_test_step_t;
+
+static const motor_test_step_t s_motor_seq[] = {
+    { MOTOR_CH_LEFT,  3000, 600U,  "LEFT  +3000 (正转)" },
+    { MOTOR_CH_LEFT, -3000, 600U,  "LEFT  -3000 (反转)" },
+    { MOTOR_CH_LEFT,     0, 300U,  "LEFT  STOP" },
+    { MOTOR_CH_RIGHT, 3000, 600U,  "RIGHT +3000 (正转)" },
+    { MOTOR_CH_RIGHT,-3000, 600U,  "RIGHT -3000 (反转)" },
+    { MOTOR_CH_RIGHT,    0, 300U,  "RIGHT STOP" },
+    { MOTOR_CH_PEND,  3000, 600U,  "PEND  +3000 (正转)" },
+    { MOTOR_CH_PEND, -3000, 600U,  "PEND  -3000 (反转)" },
+    { MOTOR_CH_PEND,     0, 300U,  "PEND  STOP" },
+    { MOTOR_CH_ALL,      0, 1500U, "ALL   STOP" },
+};
+
+/**
+ * @brief 执行单个电机测试步骤并打印描述
+ */
+static void motor_test_apply(const motor_test_step_t *step)
+{
+    switch (step->ch)
+    {
+    case MOTOR_CH_LEFT:
+        hal_motor_set_left(step->duty);
+        break;
+    case MOTOR_CH_RIGHT:
+        hal_motor_set_right(step->duty);
+        break;
+    case MOTOR_CH_PEND:
+        hal_motor_set_pendulum(step->duty);
+        break;
+    case MOTOR_CH_ALL:
+    default:
+        hal_motor_stop_all();
+        break;
+    }
+    test_log("MOTOR: %s\r\n", step->desc);
+}
+
+/**
+ * @brief 按 s_motor_seq 顺序循环驱动左轮/右轮/摆杆电机正反转，用于核查接线与方向极性
+ */
+static void test_motor(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t step = 0U;
+    static uint32_t step_ms = 0U;
+
+    if (!init_flag)
+    {
+        hal_motor_init();
+        test_log("\r\n=== TEST_MOTOR: 请先架空车轮与摆杆 ===\r\n");
+        step = 0U;
+        motor_test_apply(&s_motor_seq[step]);
+        step_ms = HAL_GetTick();
+        init_flag = 1U;
+    }
+
+    if ((HAL_GetTick() - step_ms) >= s_motor_seq[step].hold_ms)
+    {
+        step = (uint8_t)((step + 1U) % (sizeof(s_motor_seq) / sizeof(s_motor_seq[0])));
+        motor_test_apply(&s_motor_seq[step]);
+        step_ms = HAL_GetTick();
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 10. OLED 显示测试 ================================ */
+
+/**
+ * @brief 初始化 SSD1306 并静态显示字符集样例、动态刷新计数器与运行秒数
+ */
+static void test_oled(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+    static uint16_t cnt = 0U;
+    char line[24]; /* 单行显示缓存 */
+
+    if (!init_flag)
+    {
+        hal_oled_init();
+        hal_oled_clear();
+        hal_oled_show_line(0U, "XM19 OLED TEST");
+        hal_oled_show_line(1U, "PB11=SCL PB13=SDA");
+        hal_oled_show_line(2U, "0123456789 +-.:");
+        hal_oled_show_line(6U, "TEST_OLED RUNNING");
+        test_log("\r\n=== TEST_OLED: SSD1306 128x64 ===\r\n");
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    if ((HAL_GetTick() - last_ms) >= 200U)
+    {
+        last_ms = HAL_GetTick();
+        cnt++;
+        snprintf(line, sizeof(line), "Counter: %05u", (unsigned)cnt);
+        hal_oled_show_line(3U, line);
+        snprintf(line, sizeof(line), "Uptime : %lus", (unsigned long)(last_ms / 1000U));
+        hal_oled_show_line(4U, line);
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 11. 片内 Flash 参数存取测试 ================================ */
+
+/**
+ * @brief 擦除 Flash 参数页（用于无历史记录时恢复“未保存”初始状态）
+ */
+static uint8_t test_flash_erase_page(void)
+{
+    FLASH_EraseInitTypeDef erase = { 0 }; /* 擦除配置 */
+    uint32_t page_error = 0U;             /* 擦除出错页地址 */
+    HAL_StatusTypeDef st;
+
+    HAL_FLASH_Unlock();
+    erase.TypeErase = FLASH_TYPEERASE_PAGES;
+    erase.PageAddress = FLASH_PARAM_PAGE_ADDR;
+    erase.NbPages = 1U;
+    st = HAL_FLASHEx_Erase(&erase, &page_error);
+    HAL_FLASH_Lock();
+    return (st == HAL_OK) ? 1U : 0U;
+}
+
+/**
+ * @brief 写入特征参数 -> 回读比对 -> 恢复原备份（无旧记录则擦除页面）的一次性测试
+ */
+static void test_flash(void)
+{
+    static uint8_t done = 0U;
+    static uint8_t pass_all = 0U;
+    static uint32_t last_ms = 0U;
+
+    if (!done)
+    {
+        ctrl_params_t backup;    /* 测试前的原 Flash 参数备份 */
+        ctrl_params_t write_p;   /* 待写入的特征测试参数 */
+        ctrl_params_t read_p;    /* 回读参数 */
+        uint8_t backup_valid;    /* 原 Flash 是否存在有效参数记录 */
+        uint8_t save_ok;         /* 写入结果 */
+        uint8_t load_ok;         /* 回读加载结果 */
+        uint8_t match;           /* 写入与回读是否逐字节一致 */
+
+        test_log("\r\n=== TEST_FLASH: page 0x0807F800 ===\r\n");
+        backup_valid = hal_flash_load_params(&backup);
+        test_log("old record valid=%u\r\n", (unsigned)backup_valid);
+
+        if (backup_valid)
+        {
+            write_p = backup;
+        }
+        else
+        {
+            test_load_default_params(&write_p);
+        }
+        /* 写入一组与默认值截然不同的特征参数，便于确认确实读到了 Flash 中的新内容 */
+        write_p.upright_kp = 123.5f;
+        write_p.upright_ki = 7.25f;
+        write_p.upright_kd = 33.75f;
+        write_p.arm_pos_kp = 0.35f;
+        write_p.velocity_kp = 2.25f;
+        write_p.velocity_ki = 0.45f;
+        write_p.turn_kp = 66.5f;
+        write_p.turn_kd = 11.5f;
+        write_p.zero_angle_deg = -3.25f;
+        write_p.base_speed_mm_s = 345.0f;
+        write_p.lap_distance_mm = 4321.0f;
+
+        save_ok = hal_flash_save_params(&write_p);
+        memset(&read_p, 0, sizeof(read_p));
+        load_ok = hal_flash_load_params(&read_p);
+        match = (memcmp(&write_p, &read_p, sizeof(ctrl_params_t)) == 0) ? 1U : 0U;
+        pass_all = (save_ok && load_ok && match) ? 1U : 0U;
+        test_log("save=%u load=%u match=%u => %s\r\n",
+                 (unsigned)save_ok, (unsigned)load_ok, (unsigned)match,
+                 pass_all ? "PASS" : "FAIL");
+
+        /* 还原现场：原本有参数则写回备份，原本无参数则擦除该页使 next load 返回失败 */
+        if (backup_valid)
+        {
+            test_log("restore backup: %s\r\n", hal_flash_save_params(&backup) ? "OK" : "FAIL");
+        }
+        else
+        {
+            test_log("erase page: %s\r\n", test_flash_erase_page() ? "OK" : "FAIL");
+        }
+        done = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    if ((HAL_GetTick() - last_ms) >= 3000U)
+    {
+        last_ms = HAL_GetTick();
+        test_log("FLASH TEST %s\r\n", pass_all ? "PASS" : "FAIL");
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 12. 倒立摆电机 TIM8 速度内环 PI 测试 ================================ */
+
+/**
+ * @brief 以 1500 counts/s 为目标对摆杆电机做"测速 -> PI -> PWM"闭环测试（等效 mw_pendulum_ctrl 内环）
+ */
+static void test_pend_speed_pid(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t log_div = 0U;
+    static float speed_lpf = 0.0f;  /* 低通滤波后的 TIM8 转速 counts/s */
+    static float err_sum = 0.0f;    /* 速度误差积分累积 */
+    const float target_cps = 1500.0f; /* 目标转速 counts/s */
+
+    if (!init_flag)
+    {
+        hal_encoder_init();
+        hal_motor_init();
+        test_log("\r\n=== TEST_PEND_SPEED_PID: target %.0f counts/s ===\r\n", target_cps);
+        init_flag = 1U;
+    }
+
+    int16_t dp = hal_encoder_get_pendulum_delta(); /* 本 5ms 周期 TIM8 脉冲增量 */
+    float raw_vp = (float)dp / CTRL_DT_S;          /* 瞬时转速 counts/s */
+    speed_lpf = PENDULUM_SPEED_FILTER_ALPHA * raw_vp +
+                (1.0f - PENDULUM_SPEED_FILTER_ALPHA) * speed_lpf;
+
+    float vel_err = target_cps - speed_lpf; /* 内环转速误差 */
+    err_sum += vel_err;
+    if (err_sum > PENDULUM_VEL_INT_MAX)
+    {
+        err_sum = PENDULUM_VEL_INT_MAX;
+    }
+    else if (err_sum < -PENDULUM_VEL_INT_MAX)
+    {
+        err_sum = -PENDULUM_VEL_INT_MAX;
+    }
+
+    float pwm_f = DEFAULT_VELOCITY_KP * vel_err + DEFAULT_VELOCITY_KI * err_sum; /* 内环 PI 浮点 PWM */
+    int32_t pwm = (int32_t)pwm_f;
+    if (pwm > MOTOR_PWM_SAFE_MAX)
+    {
+        pwm = MOTOR_PWM_SAFE_MAX;
+    }
+    else if (pwm < -MOTOR_PWM_SAFE_MAX)
+    {
+        pwm = -MOTOR_PWM_SAFE_MAX;
+    }
+    hal_motor_set_pendulum(pwm);
+
+    if (++log_div >= 20U)
+    {
+        log_div = 0U;
+        test_log("Tgt=%.0f Spd=%.0f Pwm=%+5ld Int=%.0f\r\n", target_cps, speed_lpf, (long)pwm, err_sum);
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 13. 底盘左右轮前馈 + PI 速度闭环测试 ================================ */
+
+/**
+ * @brief 单轮速度前馈 + PI 控制器（与 mw_pendulum_ctrl.c 中 compute_wheel_pi 逻辑保持一致）
+ */
+static int32_t test_wheel_pi(float target_mm_s, float actual_mm_s, float *err_sum)
+{
+    if (fabsf(target_mm_s) < 1.0f && fabsf(actual_mm_s) < 5.0f)
+    {
+        *err_sum = 0.0f;
+        return 0;
+    }
+    float err = target_mm_s - actual_mm_s; /* 轮速误差 mm/s */
+    *err_sum += err;
+    if (*err_sum > 3000.0f)
+    {
+        *err_sum = 3000.0f;
+    }
+    else if (*err_sum < -3000.0f)
+    {
+        *err_sum = -3000.0f;
+    }
+    float pwm_f = target_mm_s * CHASSIS_WHEEL_FF_GAIN +
+                  CHASSIS_WHEEL_KP * err +
+                  CHASSIS_WHEEL_KI * (*err_sum);
+    if (pwm_f > (float)MOTOR_PWM_SAFE_MAX)
+    {
+        pwm_f = (float)MOTOR_PWM_SAFE_MAX;
+    }
+    else if (pwm_f < -(float)MOTOR_PWM_SAFE_MAX)
+    {
+        pwm_f = -(float)MOTOR_PWM_SAFE_MAX;
+    }
+    return (int32_t)pwm_f;
+}
+
+/**
+ * @brief 左右轮分别以 DEFAULT_BASE_SPEED_MM_S 为目标做前馈 + PI 速度闭环测试
+ */
+static void test_wheel_speed_pid(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t log_div = 0U;
+    static float spd_l = 0.0f; /* 左轮滤波线速度 mm/s */
+    static float spd_r = 0.0f; /* 右轮滤波线速度 mm/s */
+    static float sum_l = 0.0f; /* 左轮速度积分累积 */
+    static float sum_r = 0.0f; /* 右轮速度积分累积 */
+    const float target_mm_s = DEFAULT_BASE_SPEED_MM_S; /* 左右轮目标线速度 mm/s */
+
+    if (!init_flag)
+    {
+        hal_encoder_init();
+        hal_motor_init();
+        test_log("\r\n=== TEST_WHEEL_SPEED_PID: target %.0f mm/s ===\r\n", target_mm_s);
+        init_flag = 1U;
+    }
+
+    const float mm_per_cnt = (float)(M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* mm/cnt */
+    float raw_vl = (float)hal_encoder_get_left_delta() * mm_per_cnt / CTRL_DT_S;         /* 左轮瞬时线速度 */
+    float raw_vr = (float)hal_encoder_get_right_delta() * mm_per_cnt / CTRL_DT_S;        /* 右轮瞬时线速度 */
+    spd_l = WHEEL_SPEED_FILTER_ALPHA * raw_vl + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_l;
+    spd_r = WHEEL_SPEED_FILTER_ALPHA * raw_vr + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_r;
+
+    int32_t pwm_l = test_wheel_pi(target_mm_s, spd_l, &sum_l); /* 左轮 PWM */
+    int32_t pwm_r = test_wheel_pi(target_mm_s, spd_r, &sum_r); /* 右轮 PWM */
+    hal_motor_set_duty(pwm_l, pwm_r);
+
+    if (++log_div >= 20U)
+    {
+        log_div = 0U;
+        test_log("L:Spd=%+6.1f Pwm=%+5ld | R:Spd=%+6.1f Pwm=%+5ld\r\n",
+                 spd_l, (long)pwm_l, spd_r, (long)pwm_r);
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 14. 倒立摆串级直立控制测试 ================================ */
+
+/**
+ * @brief 以主循环 HAL_Delay(5) 模拟 TIM6 中断，完整走通"姿态解算 -> 循迹采样 -> 串级平衡控制"
+ * @note  仅使能摆杆通道（RUN_MODE_BALANCE，底盘左右轮锁零）；上电前须扶正摆杆，倾倒后自动停机需复位重来
+ */
+static void test_pendulum_ctrl(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t log_div = 0U;
+    static uint8_t fallen_msg = 0U;
+
+    if (!init_flag)
+    {
+        test_log("\r\n=== TEST_PENDULUM_CTRL: 扶正摆杆后复位 ===\r\n");
+        hal_encoder_init();
+        hal_motor_init();
+        if (hal_angle_init() != 0)
+        {
+            test_log("hal_angle_init FAIL, retry...\r\n");
+            HAL_Delay(500U);
+            return;
+        }
+        test_load_default_params(&g_ctrl_params);
+        memset(&g_sys_status, 0, sizeof(g_sys_status));
+        memset(&g_attitude, 0, sizeof(g_attitude));
+        memset(&g_track, 0, sizeof(g_track));
+        mw_attitude_init(&g_attitude);
+        if (mw_attitude_calibrate(&g_attitude) != 0)
+        {
+            test_log("attitude calibrate FAIL, retry...\r\n");
+            HAL_Delay(500U);
+            return;
+        }
+        mw_pendulum_ctrl_reset(&g_ctrl_state);
+        g_sys_status.state = SYS_STATE_RUNNING;
+        g_sys_status.run_mode = RUN_MODE_BALANCE;
+        init_flag = 1U;
+    }
+
+    if (mw_attitude_update_5ms(&g_attitude, &g_ctrl_params) != 0)
+    {
+        test_log("attitude update FAIL\r\n");
+    }
+    hal_track_update(&g_track);
+    mw_pendulum_ctrl_step_5ms(&g_sys_status, &g_ctrl_params, &g_attitude, &g_track, &g_ctrl_state);
+
+    if (g_sys_status.state != SYS_STATE_RUNNING)
+    {
+        if (!fallen_msg)
+        {
+            fallen_msg = 1U;
+            test_log("FALLEN/STOP state=%d, motors off, reset to retry\r\n", (int)g_sys_status.state);
+        }
+        HAL_Delay(10U);
+        return;
+    }
+
+    if (++log_div >= 20U)
+    {
+        log_div = 0U;
+        test_log("Ang=%+6.2f Tgt=%+6.0f Spd=%+6.0f PwmP=%+5ld Pos=%+6ld\r\n",
+                 g_attitude.pendulum_angle_deg,
+                 g_ctrl_state.pendulum_target_cps,
+                 g_ctrl_state.pendulum_speed_cps,
+                 (long)g_ctrl_state.motor_pwm_p,
+                 (long)g_ctrl_state.pendulum_pos_cnt);
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 15. TIM6 5ms 中断节拍测试 ================================ */
+
+/**
+ * @brief 启动真实 TIM6 5ms 中断（mw_interrupt_init），每秒打印一次中断频率与实时倾角
+ * @note  中断内 PIT_5ms_Callback 会完整执行按键/姿态/循迹/控制步进；READY 状态下电机保持停止
+ */
+static void test_pit_5ms(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint32_t last_ms = 0U;
+    static uint32_t last_isr = 0U;
+
+    if (!init_flag)
+    {
+        test_log("\r\n=== TEST_PIT_5MS: TIM6 200Hz ===\r\n");
+        if (hal_angle_init() != 0)
+        {
+            test_log("hal_angle_init FAIL, retry...\r\n");
+            HAL_Delay(500U);
+            return;
+        }
+        memset(&g_sys_status, 0, sizeof(g_sys_status));
+        memset(&g_attitude, 0, sizeof(g_attitude));
+        memset(&g_track, 0, sizeof(g_track));
+        test_load_default_params(&g_ctrl_params);
+        mw_attitude_init(&g_attitude);
+        mw_attitude_calibrate(&g_attitude);
+        g_sys_status.state = SYS_STATE_READY;
+        g_sys_status.screen_mode = SCREEN_MODE_HOME;
+        mw_interrupt_init();
+        last_ms = HAL_GetTick();
+        last_isr = g_sys_status.ctrl_isr_cnt;
+        init_flag = 1U;
+    }
+
+    if ((HAL_GetTick() - last_ms) >= 1000U)
+    {
+        uint32_t now_ms = HAL_GetTick();
+        uint32_t now_isr = g_sys_status.ctrl_isr_cnt;
+        uint32_t dt_ms = now_ms - last_ms;
+        uint32_t d_isr = now_isr - last_isr;
+        test_log("ISR=%lu/%lums => %.1f Hz, Ang=%+.2f\r\n",
+                 (unsigned long)d_isr, (unsigned long)dt_ms,
+                 (float)d_isr * 1000.0f / (float)dt_ms,
+                 g_attitude.pendulum_angle_deg);
+        last_ms = now_ms;
+        last_isr = now_isr;
+    }
+    HAL_Delay(1U);
+}
+
+/* ================================ 统一测试入口 ================================ */
+
+/**
+ * @brief 按测试编号分发到对应模块的测试函数（主循环反复调用）
+ */
+void app_test_run(test_type_t type)
+{
+    switch (type)
+    {
+    case TEST_UART:
+        test_uart();
+        break;
+    case TEST_LED:
+        test_led();
+        break;
+    case TEST_KEY:
+        test_key();
+        break;
+    case TEST_BUZZER:
+        test_buzzer();
+        break;
+    case TEST_ANGLE_ADC:
+        test_angle_adc();
+        break;
+    case TEST_ATTITUDE:
+        test_attitude();
+        break;
+    case TEST_TRACK:
+        test_track();
+        break;
+    case TEST_ENCODER:
+        test_encoder();
+        break;
+    case TEST_MOTOR:
+        test_motor();
+        break;
+    case TEST_OLED:
+        test_oled();
+        break;
+    case TEST_FLASH:
+        test_flash();
+        break;
+    case TEST_PEND_SPEED_PID:
+        test_pend_speed_pid();
+        break;
+    case TEST_WHEEL_SPEED_PID:
+        test_wheel_speed_pid();
+        break;
+    case TEST_PENDULUM_CTRL:
+        test_pendulum_ctrl();
+        break;
+    case TEST_PIT_5MS:
+        test_pit_5ms();
+        break;
+    default:
+        hal_uart_send_string("Invalid test type! set APP_TEST_ENABLE=1 & APP_TEST_TYPE=1..15\r\n");
+        HAL_Delay(500U);
+        break;
+    }
+}
