@@ -607,26 +607,37 @@ static void test_flash(void)
 /* ================================ 12. 倒立摆电机 TIM8 速度内环 PI 测试 ================================ */
 
 /**
- * @brief 以 1500 counts/s 为目标对摆杆电机做"测速 -> PI -> PWM"闭环测试（等效 mw_pendulum_ctrl 内环）
+ * @brief 以 300 counts/s 为目标对摆杆电机做"测速 -> PI -> PWM"闭环测试（等效 mw_pendulum_ctrl 内环）
+ * @note  数据按 FireWater 协议输出（每行 "当前速度,目标速度,PWM输出\n" 三个通道），
+ *        同时发往 USART1 (PA9, 115200 8N1) 与 USART2 (PA2, 230400)，可直接接 FireWater 看波形
  */
 static void test_pend_speed_pid(void)
 {
     static uint8_t init_flag = 0U;
-    static uint8_t log_div = 0U;
+    static uint32_t last_ms = 0U;   /* 上一次采样时刻，用于按真实间隔换算转速 */
     static float speed_lpf = 0.0f;  /* 低通滤波后的 TIM8 转速 counts/s */
     static float err_sum = 0.0f;    /* 速度误差积分累积 */
-    const float target_cps = 1500.0f; /* 目标转速 counts/s */
+    const float target_cps = 300.0f; /* 目标转速 counts/s */
+    char line[48];                  /* FireWater 波形单行缓冲 */
 
     if (!init_flag)
     {
         hal_encoder_init();
         hal_motor_init();
-        test_log("\r\n=== TEST_PEND_SPEED_PID: target %.0f counts/s ===\r\n", target_cps);
         init_flag = 1U;
+        last_ms = HAL_GetTick();
     }
 
-    int16_t dp = hal_encoder_get_pendulum_delta(); /* 本 5ms 周期 TIM8 脉冲增量 */
-    float raw_vp = (float)dp / CTRL_DT_S;          /* 瞬时转速 counts/s */
+    uint32_t now_ms = HAL_GetTick();    /* 本次采样时刻 */
+    uint32_t dt_ms = now_ms - last_ms;  /* 两次采样实际间隔 (ms) */
+    if (dt_ms == 0U)
+    {
+        dt_ms = 1U;
+    }
+    last_ms = now_ms;
+
+    int16_t dp = hal_encoder_get_pendulum_delta();       /* 本周 TIM8 脉冲增量 */
+    float raw_vp = (float)dp * 1000.0f / (float)dt_ms;   /* 按实际间隔换算瞬时转速 counts/s */
     speed_lpf = PENDULUM_SPEED_FILTER_ALPHA * raw_vp +
                 (1.0f - PENDULUM_SPEED_FILTER_ALPHA) * speed_lpf;
 
@@ -653,10 +664,13 @@ static void test_pend_speed_pid(void)
     }
     hal_motor_set_pendulum(pwm);
 
-    if (++log_div >= 20U)
+    /* FireWater 数据格式: "ch0,ch1,ch2\n" -> 当前速度, 目标速度, PWM 输出 */
+    int line_len = snprintf(line, sizeof(line), "%.1f,%.1f,%ld\n",
+                            speed_lpf, target_cps, (long)pwm);
+    if (line_len > 0)
     {
-        log_div = 0U;
-        test_log("Tgt=%.0f Spd=%.0f Pwm=%+5ld Int=%.0f\r\n", target_cps, speed_lpf, (long)pwm, err_sum);
+        test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
+        hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
     }
     HAL_Delay(5U);
 }
@@ -699,28 +713,40 @@ static int32_t test_wheel_pi(float target_mm_s, float actual_mm_s, float *err_su
 
 /**
  * @brief 左右轮分别以 DEFAULT_BASE_SPEED_MM_S 为目标做前馈 + PI 速度闭环测试
+ * @note  数据按 FireWater 协议逐拍输出到 USART1(PA9,115200) 与 USART2(PA2,230400)：
+ *        每行 6 通道 "左实际,左目标,左PWM,右实际,右目标,右PWM\n"（单位 mm/s, mm/s, PWM）
  */
 static void test_wheel_speed_pid(void)
 {
     static uint8_t init_flag = 0U;
-    static uint8_t log_div = 0U;
-    static float spd_l = 0.0f; /* 左轮滤波线速度 mm/s */
-    static float spd_r = 0.0f; /* 右轮滤波线速度 mm/s */
-    static float sum_l = 0.0f; /* 左轮速度积分累积 */
-    static float sum_r = 0.0f; /* 右轮速度积分累积 */
+    static uint32_t last_ms = 0U;   /* 上一次采样时刻，用于按真实间隔换算轮速 */
+    static float spd_l = 0.0f;      /* 左轮滤波线速度 mm/s */
+    static float spd_r = 0.0f;      /* 右轮滤波线速度 mm/s */
+    static float sum_l = 0.0f;      /* 左轮速度积分累积 */
+    static float sum_r = 0.0f;      /* 右轮速度积分累积 */
     const float target_mm_s = DEFAULT_BASE_SPEED_MM_S; /* 左右轮目标线速度 mm/s */
+    char line[64];                  /* FireWater 波形单行缓冲 */
 
     if (!init_flag)
     {
         hal_encoder_init();
         hal_motor_init();
-        test_log("\r\n=== TEST_WHEEL_SPEED_PID: target %.0f mm/s ===\r\n", target_mm_s);
         init_flag = 1U;
+        last_ms = HAL_GetTick();
     }
 
+    uint32_t now_ms = HAL_GetTick();    /* 本次刻 */
+    uint32_t dt_ms = now_ms - last_ms;  /* 两次采样实际间隔采样时 (ms) */
+    if (dt_ms == 0U)
+    {
+        dt_ms = 1U;
+    }
+    last_ms = now_ms;
+
     const float mm_per_cnt = (float)(M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* mm/cnt */
-    float raw_vl = (float)hal_encoder_get_left_delta() * mm_per_cnt / CTRL_DT_S;         /* 左轮瞬时线速度 */
-    float raw_vr = (float)hal_encoder_get_right_delta() * mm_per_cnt / CTRL_DT_S;        /* 右轮瞬时线速度 */
+    /* 按实际采样间隔换算瞬时线速度 mm/s，避免串口阻塞导致的固定 dt 误差 */
+    float raw_vl = (float)hal_encoder_get_left_delta() * mm_per_cnt * 1000.0f / (float)dt_ms;
+    float raw_vr = (float)hal_encoder_get_right_delta() * mm_per_cnt * 1000.0f / (float)dt_ms;
     spd_l = WHEEL_SPEED_FILTER_ALPHA * raw_vl + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_l;
     spd_r = WHEEL_SPEED_FILTER_ALPHA * raw_vr + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_r;
 
@@ -728,11 +754,14 @@ static void test_wheel_speed_pid(void)
     int32_t pwm_r = test_wheel_pi(target_mm_s, spd_r, &sum_r); /* 右轮 PWM */
     hal_motor_set_duty(pwm_l, pwm_r);
 
-    if (++log_div >= 20U)
+    /* FireWater 数据格式: "ch0,ch1,ch2,ch3,ch4,ch5\n" -> 左实际,左目标,左PWM,右实际,右目标,右PWM */
+    int line_len = snprintf(line, sizeof(line), "%.1f,%.1f,%ld,%.1f,%.1f,%ld\n",
+                            spd_l, target_mm_s, (long)pwm_l,
+                            spd_r, target_mm_s, (long)pwm_r);
+    if (line_len > 0)
     {
-        log_div = 0U;
-        test_log("L:Spd=%+6.1f Pwm=%+5ld | R:Spd=%+6.1f Pwm=%+5ld\r\n",
-                 spd_l, (long)pwm_l, spd_r, (long)pwm_r);
+        test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
+        hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
     }
     HAL_Delay(5U);
 }
@@ -740,23 +769,25 @@ static void test_wheel_speed_pid(void)
 /* ================================ 14. 倒立摆串级直立控制测试 ================================ */
 
 /**
- * @brief 以主循环 HAL_Delay(5) 模拟 TIM6 中断，完整走通"姿态解算 -> 循迹采样 -> 串级平衡控制"
- * @note  仅使能摆杆通道（RUN_MODE_BALANCE，底盘左右轮锁零）；上电前须扶正摆杆，倾倒后自动停机需复位重来
+ * @brief 纯倒立摆串级平衡测试（仅摆杆通道、底盘左右轮锁零，真实 TIM6 5ms 中断运行）
+ * @note  初始化后调用 mw_interrupt_init() 启动 200Hz 中断执行按键扫描/姿态解算/循迹采样/串级控制，
+ *        主循环按 FireWater 协议输出 6 通道波形（每行以 \n 结尾，USART1 115200 与 USART2 230400 双发）：
+ *          ch0=内环目标转速(counts/s)    ch1=内环实际转速(counts/s)   ch2=内环 PWM 输出
+ *          ch3=外环目标角度(固定 0°)      ch4=外环当前角度(deg)         ch5=外环输出(=ch0)
+ *        上电/复位前须先手动扶正摆杆（|角度|<38° 且不在死区），倾倒后自动停机并停止发数据，需复位重来。
  */
 static void test_pendulum_ctrl(void)
 {
     static uint8_t init_flag = 0U;
-    static uint8_t log_div = 0U;
-    static uint8_t fallen_msg = 0U;
+    const float target_angle_deg = 0.0f; /* 外环直立目标角度固定为 0° */
+    char line[64];                       /* FireWater 波形单行缓冲 */
 
     if (!init_flag)
     {
-        test_log("\r\n=== TEST_PENDULUM_CTRL: 扶正摆杆后复位 ===\r\n");
         hal_encoder_init();
         hal_motor_init();
         if (hal_angle_init() != 0)
         {
-            test_log("hal_angle_init FAIL, retry...\r\n");
             HAL_Delay(500U);
             return;
         }
@@ -767,45 +798,37 @@ static void test_pendulum_ctrl(void)
         mw_attitude_init(&g_attitude);
         if (mw_attitude_calibrate(&g_attitude) != 0)
         {
-            test_log("attitude calibrate FAIL, retry...\r\n");
             HAL_Delay(500U);
             return;
         }
         mw_pendulum_ctrl_reset(&g_ctrl_state);
         g_sys_status.state = SYS_STATE_RUNNING;
         g_sys_status.run_mode = RUN_MODE_BALANCE;
+        mw_interrupt_init(); /* 启动 TIM6 5ms 中断：按键/姿态/循迹/串级控制 */
         init_flag = 1U;
     }
 
-    if (mw_attitude_update_5ms(&g_attitude, &g_ctrl_params) != 0)
-    {
-        test_log("attitude update FAIL\r\n");
-    }
-    hal_track_update(&g_track);
-    mw_pendulum_ctrl_step_5ms(&g_sys_status, &g_ctrl_params, &g_attitude, &g_track, &g_ctrl_state);
-
     if (g_sys_status.state != SYS_STATE_RUNNING)
     {
-        if (!fallen_msg)
-        {
-            fallen_msg = 1U;
-            test_log("FALLEN/STOP state=%d, motors off, reset to retry\r\n", (int)g_sys_status.state);
-        }
+        /* 倾倒/故障自动停机：保持静默，避免非数值文本污染 FireWater 数据流 */
         HAL_Delay(10U);
         return;
     }
 
-    if (++log_div >= 20U)
+    /* FireWater 数据格式: "ch0,ch1,ch2,ch3,ch4,ch5\n" */
+    int line_len = snprintf(line, sizeof(line), "%.0f,%.0f,%ld,%.1f,%.2f,%.0f\n",
+                            g_ctrl_state.pendulum_target_cps,  /* ch0 内环目标 (= 外环输出) */
+                            g_ctrl_state.pendulum_speed_cps,   /* ch1 内环实际转速 */
+                            (long)g_ctrl_state.motor_pwm_p,    /* ch2 内环 PWM 输出 */
+                            target_angle_deg,                  /* ch3 外环目标角度 0° */
+                            g_attitude.pendulum_angle_deg,     /* ch4 外环当前角度 */
+                            g_ctrl_state.pendulum_target_cps); /* ch5 外环输出 (= 内环目标) */
+    if (line_len > 0)
     {
-        log_div = 0U;
-        test_log("Ang=%+6.2f Tgt=%+6.0f Spd=%+6.0f PwmP=%+5ld Pos=%+6ld\r\n",
-                 g_attitude.pendulum_angle_deg,
-                 g_ctrl_state.pendulum_target_cps,
-                 g_ctrl_state.pendulum_speed_cps,
-                 (long)g_ctrl_state.motor_pwm_p,
-                 (long)g_ctrl_state.pendulum_pos_cnt);
+        test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
+        hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
     }
-    HAL_Delay(5U);
+    HAL_Delay(1U);
 }
 
 /* ================================ 15. TIM6 5ms 中断节拍测试 ================================ */
@@ -857,6 +880,117 @@ static void test_pit_5ms(void)
         last_isr = now_isr;
     }
     HAL_Delay(1U);
+}
+
+/* ================================ 16. 底盘纯循迹闭环测试 ================================ */
+
+/**
+ * @brief 纯循迹闭环测试：8 路循迹 -> 转向 PD -> 左右轮差速目标 -> 前馈+PI 轮速环 -> PWM 驱动左右轮
+ * @note  - 只驱动底盘左右轮，倒立摆电机保持关闭（不参与控制，也不会因摆杆倾倒而停机）
+ *        - 上电默认暂停：把小车放到黑线上，按一次 KEY1 开始循迹，再按一次 KEY1 急停；LED 亮=运行中
+ *        - 每 5 拍按 FireWater 协议输出 8 通道到 USART1(PA9,115200) 与 USART2(PA2,230400)：
+ *          "循迹偏差,转向差速(mm/s),左目标速度,左实际速度,右目标速度,右实际速度,左PWM,右PWM\n"
+ *        - 参数取 app_config.h 默认值：TURN_KP/TURN_KD/BASE_SPEED/CHASSIS_WHEEL_KP/KI/FF_GAIN
+ */
+static void test_track_follow(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t running = 0U;       /* 0=暂停(电机停), 1=循迹运行 */
+    static uint8_t log_div = 0U;       /* 日志分频：每 5 个控制拍发送一帧波形 */
+    static uint32_t last_ms = 0U;      /* 上一控制拍时刻 */
+    static float spd_l = 0.0f;         /* 左轮滤波线速度 mm/s */
+    static float spd_r = 0.0f;         /* 右轮滤波线速度 mm/s */
+    static float sum_l = 0.0f;         /* 左轮速度环积分累积 */
+    static float sum_r = 0.0f;         /* 右轮速度环积分累积 */
+    static float prev_line_err = 0.0f; /* 上一拍循迹偏差，用于转向 PD 的 D 项 */
+    static ctrl_params_t params;       /* 默认控制参数副本（转向/基础速度） */
+    char line[80];                     /* FireWater 波形单行缓冲 */
+
+    if (!init_flag)
+    {
+        hal_gpio_init();
+        hal_encoder_init();
+        hal_motor_init();
+        test_load_default_params(&params);
+        hal_motor_stop_all();
+        init_flag = 1U;
+        last_ms = HAL_GetTick();
+    }
+
+    /* KEY1 短按切换 暂停/开始循迹，LED 指示运行状态 */
+    hal_key_scan_5ms();
+    if (hal_key_take_short(KEY_1))
+    {
+        running = (uint8_t)(running ? 0U : 1U);
+        hal_led_set(running);
+        if (!running)
+        {
+            hal_motor_stop_all();
+            sum_l = 0.0f;
+            sum_r = 0.0f;
+            spd_l = 0.0f;
+            spd_r = 0.0f;
+            prev_line_err = g_track.line_error;
+        }
+        else
+        {
+            last_ms = HAL_GetTick();
+        }
+    }
+
+    if (!running)
+    {
+        hal_track_update(&g_track); /* 暂停时仍刷新循迹状态 */
+        HAL_Delay(1U);
+        return;
+    }
+
+    uint32_t now_ms = HAL_GetTick();    /* 本次控制拍时刻 */
+    uint32_t dt_ms = now_ms - last_ms;  /* 实际控制周期 (ms) */
+    if (dt_ms == 0U)
+    {
+        dt_ms = 1U;
+    }
+    last_ms = now_ms;
+
+    /* 1. 8 路循迹采样 -> 加权偏差/丢线保持/直角横线标志 */
+    hal_track_update(&g_track);
+
+    /* 2. 左右轮编码器测速：按实际 dt 换算瞬时线速度并一阶低通 */
+    const float mm_per_cnt = (float)(M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* mm/cnt */
+    float raw_vl = (float)hal_encoder_get_left_delta() * mm_per_cnt * 1000.0f / (float)dt_ms;
+    float raw_vr = (float)hal_encoder_get_right_delta() * mm_per_cnt * 1000.0f / (float)dt_ms;
+    spd_l = WHEEL_SPEED_FILTER_ALPHA * raw_vl + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_l;
+    spd_r = WHEEL_SPEED_FILTER_ALPHA * raw_vr + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_r;
+
+    /* 3. 转向外环 PD：赛道偏差 -> 左右轮差速 mm/s（与 mw_pendulum_ctrl.c 一致） */
+    float d_line = g_track.line_error - prev_line_err;
+    prev_line_err = g_track.line_error;
+    float turn_diff = TURN_OUTPUT_SIGN * (params.turn_kp * g_track.line_error +
+                                          params.turn_kd * d_line);
+    float target_vl = params.base_speed_mm_s + turn_diff; /* 左轮目标速度 mm/s */
+    float target_vr = params.base_speed_mm_s - turn_diff; /* 右轮目标速度 mm/s */
+
+    /* 4. 轮速内环：前馈 + PI -> PWM 并下发左右轮 */
+    int32_t pwm_l = test_wheel_pi(target_vl, spd_l, &sum_l);
+    int32_t pwm_r = test_wheel_pi(target_vr, spd_r, &sum_r);
+    hal_motor_set_duty(pwm_l, pwm_r);
+
+    /* 5. FireWater 8 通道波形（每 5 拍发一帧，减轻串口阻塞对控制周期影响） */
+    if (++log_div >= 5U)
+    {
+        log_div = 0U;
+        int line_len = snprintf(line, sizeof(line), "%.2f,%.0f,%.0f,%.0f,%.0f,%.0f,%ld,%ld\n",
+                                g_track.line_error, turn_diff,
+                                target_vl, spd_l, target_vr, spd_r,
+                                (long)pwm_l, (long)pwm_r);
+        if (line_len > 0)
+        {
+            test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
+            hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
+        }
+    }
+    HAL_Delay(5U);
 }
 
 /* ================================ 统一测试入口 ================================ */
@@ -913,8 +1047,11 @@ void app_test_run(test_type_t type)
     case TEST_PIT_5MS:
         test_pit_5ms();
         break;
+    case TEST_TRACK_FOLLOW:
+        test_track_follow();
+        break;
     default:
-        hal_uart_send_string("Invalid test type! set APP_TEST_ENABLE=1 & APP_TEST_TYPE=1..15\r\n");
+        hal_uart_send_string("Invalid test type! set APP_TEST_ENABLE=1 & APP_TEST_TYPE=1..16\r\n");
         HAL_Delay(500U);
         break;
     }

@@ -34,10 +34,11 @@ typedef enum
     TEST_MOTOR = 9,            /* TB6612 三路电机 (左/右/摆) 正反转顺序测试 */
     TEST_OLED = 10,            /* 0.96 寸 SSD1306 OLED 显示测试 */
     TEST_FLASH = 11,           /* 片内 Flash 参数保存/读取/校验测试（自动备份并还原原参数） */
-    TEST_PEND_SPEED_PID = 12,  /* 倒立摆电机 TIM8 速度内环 PI 闭环测试 */
-    TEST_WHEEL_SPEED_PID = 13, /* 底盘左右轮前馈 + PI 速度闭环测试 */
-    TEST_PENDULUM_CTRL = 14,   /* 倒立摆串级直立控制测试（仅摆杆通道，软件 5ms 节拍） */
-    TEST_PIT_5MS = 15          /* TIM6 5ms (200Hz) 中断节拍与采样/控制调度链路测试 */
+    TEST_PEND_SPEED_PID = 12,  /* 倒立摆电机 TIM8 速度内环 PI 闭环测试（FireWater 输出: 当前速度,目标速度,PWM） */
+    TEST_WHEEL_SPEED_PID = 13, /* 底盘左右轮前馈 + PI 速度闭环（FireWater 6 通道: 左实际,左目标,左PWM,右实际,右目标,右PWM） */
+    TEST_PENDULUM_CTRL = 14,   /* 倒立摆串级直立控制（仅摆杆通道，TIM6 5ms 中断，FireWater 6 通道输出） */
+    TEST_PIT_5MS = 15,         /* TIM6 5ms (200Hz) 中断节拍与采样/控制调度链路测试 */
+    TEST_TRACK_FOLLOW = 16     /* 底盘纯循迹闭环测试（车轮循迹，KEY1 启停，FireWater 8 通道输出） */
 } test_type_t;
 
 /**

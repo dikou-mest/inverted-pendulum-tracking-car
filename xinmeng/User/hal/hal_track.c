@@ -1,9 +1,9 @@
 /**
  * @file    hal_track.c
  * @brief   8 路数字灰度循迹采集、加权重心偏差与正方形跑道直角特征识别实现
- * @note    传感器布局（车尾向前看，从左到右）：
- *          bit7(PB5)=-3.5, bit6(PB4)=-2.5, bit5(PB3)=-1.5, bit4(PD7)=-0.5,
- *          bit3(PD2)=+0.5, bit2(PD0)=+1.5, bit1(PC11)=+2.5, bit0(PA8)=+3.5。
+ * @note    传感器布局（车尾向前看，从左到右，实测左右方向与原理图引脚顺序相反，已按实车倒序排布）：
+ *          bit7(PA8)=-3.5, bit6(PC11)=-2.5, bit5(PD0)=-1.5, bit4(PD2)=-0.5,
+ *          bit3(PD7)=+0.5, bit2(PB3)=+1.5, bit1(PB4)=+2.5, bit0(PB5)=+3.5。
  *          压黑线为高电平 (TRACK_BLACK_LEVEL = GPIO_PIN_SET)。
  */
 #include "hal_track.h"
@@ -15,16 +15,16 @@ typedef struct
     uint16_t pin;       /* 循迹传感器 GPIO 引脚 */
 } track_pin_t;
 
-/* 从左到右依次对应 bit7 -> bit0 */
+/* 从左到右依次对应 bit7 -> bit0（实车左右方向与原工程相反，已倒序） */
 static const track_pin_t s_track_pins[TRACK_SENSOR_NUM] = {
-    { GPIOB, GPIO_PIN_5 },   /* idx 0 -> bit7 (最左) */
-    { GPIOB, GPIO_PIN_4 },   /* idx 1 -> bit6 */
-    { GPIOB, GPIO_PIN_3 },   /* idx 2 -> bit5 */
-    { GPIOD, GPIO_PIN_7 },   /* idx 3 -> bit4 */
-    { GPIOD, GPIO_PIN_2 },   /* idx 4 -> bit3 */
-    { GPIOD, GPIO_PIN_0 },   /* idx 5 -> bit2 */
-    { GPIOC, GPIO_PIN_11 },  /* idx 6 -> bit1 */
-    { GPIOA, GPIO_PIN_8 }    /* idx 7 -> bit0 (最右) */
+    { GPIOA, GPIO_PIN_8 },   /* idx 0 -> bit7 (最左) */
+    { GPIOC, GPIO_PIN_11 },  /* idx 1 -> bit6 */
+    { GPIOD, GPIO_PIN_0 },   /* idx 2 -> bit5 */
+    { GPIOD, GPIO_PIN_2 },   /* idx 3 -> bit4 */
+    { GPIOD, GPIO_PIN_7 },   /* idx 4 -> bit3 */
+    { GPIOB, GPIO_PIN_3 },   /* idx 5 -> bit2 */
+    { GPIOB, GPIO_PIN_4 },   /* idx 6 -> bit1 */
+    { GPIOB, GPIO_PIN_5 }    /* idx 7 -> bit0 (最右) */
 };
 
 /* 对称重心加权系数，总有效偏差区间为 [-3.5, +3.5] */

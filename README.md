@@ -36,7 +36,7 @@
 | 倒立摆电机 | `PE13 (TIM1_CH3)`, `PD10 (AIN1)`, `PD9 (AIN2)`, `PD11 (STBY)` | 编码器 `TIM8 (PC6/PC7)` |
 | 摆杆角位移传感器 | `PA4 (ADC1_IN4)` + `3.3V / GND` | 轮趣 WDD35D4（12 位 ADC，345° 有效行程） |
 | 0.96 寸 OLED | `PB11 (SCL)`, `PB13 (SDA)` | 软件 I2C，`SSD1306 (0x78)` |
-| 8 路数字循迹 | `PB5, PB4, PB3, PD7, PD2, PD0, PC11, PA8` | 从左到右排列，黑线高电平 |
+| 8 路数字循迹 | `PA8, PC11, PD0, PD2, PD7, PB3, PB4, PB5` | 从左到右排列（实车方向已倒序），黑线高电平 |
 | 独立按键 | `PC0 (KEY1)`, `PC1 (KEY2)`, `PC2 (KEY3)`, `PC3 (KEY4)` | 上拉输入，低电平有效 |
 | 蜂鸣器 / LED | `PA7 (蜂鸣器，低电平触发)`, `PB15 (LED)` | 启动与停车声光提示 |
 | 蓝牙串口 | `PA2 (USART2_TX)`, `PA3 (USART2_RX)` | 波特率 `230400` |
@@ -70,9 +70,10 @@
 | 9 | `TEST_MOTOR` | TB6612 三路电机 | 依次驱动左/右/摆杆电机 +3000、-3000 各 0.6s 并停机循环，核查接线与极性 |
 | 10 | `TEST_OLED` | SSD1306 OLED | 显示字符集样例并动态刷新计数器/运行秒数 |
 | 11 | `TEST_FLASH` | 片内 Flash 末页 | 写入特征参数→回读逐字节比对→自动写回原备份（无旧记录则擦除页面），输出 PASS/FAIL |
-| 12 | `TEST_PEND_SPEED_PID` | 摆杆电机速度内环 | TIM8 测速 + PI 闭环跟踪 1500 counts/s，打印目标/实测/PWM |
-| 13 | `TEST_WHEEL_SPEED_PID` | 底盘左右轮速度环 | 左右轮以 `DEFAULT_BASE_SPEED_MM_S` 做前馈 + PI 闭环，打印轮速/PWM |
-| 14 | `TEST_PENDULUM_CTRL` | 倒立摆串级直立控制 | 软件 5ms 节拍走完整控制步（仅摆杆通道、底盘锁零），倾倒自动停机；**需先扶正摆杆再上电/复位** |
+| 12 | `TEST_PEND_SPEED_PID` | 摆杆电机速度内环 | TIM8 测速 + PI 闭环跟踪 1500 counts/s；按 FireWater 协议每拍输出 `当前速度,目标速度,PWM输出\n` 三通道（USART1 115200 / USART2 230400），可直接接 FireWater 看波形 |
+| 13 | `TEST_WHEEL_SPEED_PID` | 底盘左右轮速度环 | 左右轮以 `DEFAULT_BASE_SPEED_MM_S` 做前馈 + PI 闭环；按 FireWater 协议逐拍输出 6 通道 `左实际,左目标,左PWM,右实际,右目标,右PWM\n`（USART1 115200 / USART2 230400） |
+| 14 | `TEST_PENDULUM_CTRL` | 倒立摆串级直立控制 | 纯倒立摆平衡（仅摆杆通道、底盘锁零），用真实 TIM6 5ms 中断运行串级控制；按 FireWater 协议输出 6 通道 `内环目标,内环实际,内环PWM,外环目标角度,外环当前角度,外环输出\n`；倾倒自动停机并停发数据，**需先扶正摆杆再上电/复位** |
 | 15 | `TEST_PIT_5MS` | TIM6 5ms 中断 | 启动真实 `mw_interrupt_init()`，每秒统计 ISR 次数（应 ≈200Hz）并打印实时倾角 |
+| 16 | `TEST_TRACK_FOLLOW` | 底盘纯循迹闭环 | 8 路循迹 → 转向 PD → 左右轮差速 → 轮速前馈 PI；**默认暂停，KEY1 短按开始/急停**（LED 亮=运行）；不驱动摆杆；FireWater 8 通道 `偏差,转向差速,左目标,左实际,右目标,右实际,左PWM,右PWM\n`（每 5 拍一帧） |
 
 > 注意：`TEST_MOTOR` / `TEST_WHEEL_SPEED_PID` 会驱动底盘轮，`TEST_PEND_SPEED_PID` / `TEST_PENDULUM_CTRL` 会驱动摆杆电机，测试前请架空车轮/摆杆或确认周围安全；`TEST_FLASH` 仅临时改写并自动恢复原参数。

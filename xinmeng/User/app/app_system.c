@@ -74,7 +74,7 @@ static void adjust_selected_param(int8_t dir, uint8_t coarse)
         g_ctrl_params.upright_kp += 5.0f * factor;
         break;
     case 1U:
-        g_ctrl_params.upright_ki += 0.5f * factor;
+        g_ctrl_params.upright_ki += 0.1f * factor;
         break;
     case 2U:
         g_ctrl_params.upright_kd += 0.5f * factor;
