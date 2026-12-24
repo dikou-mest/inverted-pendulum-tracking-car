@@ -341,19 +341,30 @@ void hal_display_home(const system_status_t *sys,
              params->zero_angle_deg, sys->flash_loaded, sys->flash_saved_flag ? "*" : " ");
     hal_oled_show_line(6U, line);
 
-    hal_oled_show_line(7U, "K1Go K2Pg K3ZM K4Sv");
+    /* 第 7 行实时显示视觉识别到的完整三位数及模3结果 (例: NUM:048 M:2) */
+    if (sys->digit_valid)
+    {
+        snprintf(line, sizeof(line), "NUM:%u%u%u M:%u",
+                 (unsigned)sys->digit_d1, (unsigned)sys->digit_d2,
+                 (unsigned)sys->digit_d3, (unsigned)sys->digit_mod3);
+    }
+    else
+    {
+        snprintf(line, sizeof(line), "NUM:--- M:-");
+    }
+    hal_oled_show_line(7U, line);
 }
 
 /**
- * @brief 调参界面渲染 (第 2 页)：带 '>' 光标显示当前 12 项可在线修改的参数
+ * @brief 调参界面渲染 (第 2 页)：带 '>' 光标显示当前 13 项可在线修改的参数
  */
 void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
 {
     char line[24];                                                               /* OLED 单行格式化缓冲 */
-    uint8_t idx = sys->param_select_idx;                                         /* 当前光标选中的参数序号 (0~11) */
+    uint8_t idx = sys->param_select_idx;                                         /* 当前光标选中的参数序号 (0~12) */
     const char *mode_str = (sys->run_mode == RUN_MODE_BALANCE) ? "BAL" : "TRK";  /* 当前运行模式简写 */
 
-    snprintf(line, sizeof(line), "PAR[%2u/12] %s", (unsigned)(idx + 1U), state_to_str(sys->state));
+    snprintf(line, sizeof(line), "PAR[%2u/13] %s", (unsigned)(idx + 1U), state_to_str(sys->state));
     hal_oled_show_line(0U, line);
 
     snprintf(line, sizeof(line), "%cUKp:%5.1f %cUKi:%5.2f",
@@ -386,7 +397,9 @@ void hal_display_params(const system_status_t *sys, const ctrl_params_t *params)
              (idx == 11U) ? '>' : ' ', mode_str);
     hal_oled_show_line(6U, line);
 
-    hal_oled_show_line(7U, "K2L:Nxt K3:+ K4:-/Sv");
+    snprintf(line, sizeof(line), "%cPK:%.4f K3:+ K4:-",
+             (idx == 12U) ? '>' : ' ', params->arm_pos_zero_k);
+    hal_oled_show_line(7U, line);
 }
 
 /**

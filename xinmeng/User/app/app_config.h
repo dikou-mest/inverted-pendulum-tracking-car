@@ -18,12 +18,13 @@
 /* ============================= 模块单元测试开关（User/test/test_module.c） ============================= */
 /* 0: 正常整车运行；1: 上电后直接运行 APP_TEST_TYPE 指定的单项模块自检（主循环调用 app_test_run）。
  * 单元测试模式下 main() 会跳过 system_init()（不启动 TIM6 5ms 闭环中断）；
- * 测试日志同时输出到 USART1 (PA9, 115200) 与 USART2 (PA2, 230400)。 */
+ * 测试日志统一输出到 USART1 (PA9, 115200)。 */
 #define APP_TEST_ENABLE 0
 /* 测试项编号（对应 test_module.h 中 test_type_t 枚举）：
- * 1=UART(USART1 PA9/PA10 115200) 2=LED  3=KEY  4=BUZZER  5=ANGLE_ADC  6=ATTITUDE  7=TRACK  8=ENCODER
- * 9=MOTOR 10=OLED 11=FLASH 12=PEND_SPEED_PID 13=WHEEL_SPEED_PID 14=PENDULUM_CTRL 15=PIT_5MS */
-#define APP_TEST_TYPE 16
+ * 1=UART(USART1 115200 旧调试口) 2=LED 3=KEY 4=BUZZER 5=ANGLE_ADC 6=ATTITUDE 7=TRACK 8=ENCODER
+ * 9=MOTOR 10=OLED 11=FLASH 12=PEND_SPEED_PID 13=WHEEL_SPEED_PID 14=PENDULUM_CTRL 15=PIT_5MS
+ * 16=TRACK_FOLLOW 17=DETOUR(纯底盘绕行测试) */
+#define APP_TEST_TYPE 17
 
 /* ============================= LED / 蜂鸣器 / 独立按键 ============================= */
 /* 用户板载状态指示 LED (PB15): 运行常亮，待机慢闪，停机/倒地/故障快闪 */
@@ -115,9 +116,11 @@
 #define ENCODER_PEND_SIGN (-1)
 
 /* 旋转倒立摆串级控制积分/输出限幅 */
-#define PENDULUM_MAX_TARGET_CPS 6000.0f   /* 外环直立环输出限幅: 目标电机转速上限 (counts/s) */
-#define PENDULUM_ANGLE_INT_MAX 500.0f     /* 外环倾角积分项限幅 (deg*tick) */
-#define PENDULUM_VEL_INT_MAX 30000.0f     /* 内环速度误差积分项限幅 */
+#define PENDULUM_MAX_TARGET_CPS 3500.0f   /* 外环直立环输出限幅: 目标电机转速上限 (counts/s)，保留满 PWM 救杆裕量 */
+#define PENDULUM_ANGLE_INT_MAX 2500.0f    /* 外环倾角积分项限幅 (deg*tick)，留足余量以吸收静态倾角偏置并保持低于速度上限 */
+#define PENDULUM_POS_ZERO_MAX_DEG 8.0f    /* 位置-倾角耦合引入的偏置角安全限幅 (deg) */
+#define PENDULUM_POS_ZERO_K_MAX 0.05f     /* arm_pos_zero_k 调参上限 (deg/count) */
+#define PENDULUM_VEL_INT_MAX 20000.0f     /* 内环速度误差积分项限幅 (纯 PI 结构下留足巡航静差裕量并防过度饱和) */
 #define PENDULUM_SPEED_FILTER_ALPHA 0.45f /* TIM8 电机测速一阶低通滤波权重 (0~1) */
 
 /* 底盘左右轮速闭环 PI (用于平稳循迹巡航，输出范围 -10000 ~ +10000) */
@@ -166,9 +169,46 @@
 #define STATIC_ANGLE_DISPLAY_LIMIT 30.0f /* 竞赛静态测试范围: -30° ~ +30° (误差要求 <= 2°) */
 
 /* ============================= 8 路数字灰度循迹传感器 ============================= */
-/* 引脚从左到右排列: PB5, PB4, PB3, PD7, PD2, PD0, PC11, PA8；遇到黑线输出高电平 */
-#define TRACK_BLACK_LEVEL GPIO_PIN_SET
+/* 引脚从左到右排列: PA8, PC11, PD0, PD2, PD7, PB3, PB4, PB5；遇到黑线输出低电平 */
+#define TRACK_BLACK_LEVEL GPIO_PIN_RESET
 #define TRACK_SENSOR_NUM 8U
+
+/* ============================= 视觉数字模块 (USART1) 与发挥部分绕行参数 ============================= */
+/* USART1: PA9=TX, PA10=RX, 波特率由 CubeMX 配为 115200 8N1；
+ * 数字帧格式 5 字节: 0xAA d1 d2 d3 0x55 (d1~d3=百/十/个位数值 0x00~0x09，非 ASCII) */
+#define CAMERA_FRAME_HEAD 0xAAU
+#define CAMERA_FRAME_TAIL 0x55U
+
+/* 绕行轨迹参数：按车体 20×18cm、白纸 10×10cm、整块 100×100cm 白底设置
+ * 流程：正常循迹识别到全白(白纸) -> 立即直线刹停等待数字识别 ->
+ *       mod=0 直接直行压纸；mod=1/2 先沿原直线倒退留出转向净空，再矩形对称绕纸并回正锁定。 */
+#define DETOUR_WHITE_CONFIRM_MS 30U      /* 连续全白消抖确认时间 (ms)，确认期间即直线减速刹停 */
+#define DETOUR_WHITE_MAX_ERR 2.0f        /* 丢线前允许的最大 |line_error|，过滤偏出赛道边缘误触 */
+#define DETOUR_CORNER_BLOCK_MS 500U      /* 检测到直角/横线后屏蔽全白停车的保护时间 (ms)，防 90° 弯误停 */
+#define DETOUR_COOLDOWN_DIST_MM 500.0f   /* 单次绕行/过纸完成后再次允许全白停车的最小循迹里程 (mm) */
+#define DETOUR_WAIT_DIGIT_TIMEOUT_MS 0U  /* 正常模式停车等待数字帧超时 (ms)，0=一直等待直到收到有效数字 */
+#define DETOUR_PRE_DIGIT_TTL_MS 5000U    /* 遇全白前树莓派提前发来数字帧的有效保鲜时长 (ms)，适配单次发送 */
+#define DETOUR_STOP_SETTLE_MS 200U       /* 正常模式纸前刹停最小稳停时长 (ms)，确保车体停稳后再倒退/起步 */
+#define DETOUR_MOCK_WAIT_MS 1000U        /* 测试17 识别到全白后模拟视觉识别的停车时长 (ms) */
+#define DETOUR_MOD0_MIN_MM 30.0f         /* mod=0 起步直行过纸至少走过此距离后再判定重新见黑线 (mm) */
+#define DETOUR_BACKUP_MM 120.0f          /* mod=1/2 原地转向前的直线倒退距离 (mm)，使轮轴退至纸前净空区 */
+#define DETOUR_BACKUP_SPEED_MM_S 100.0f  /* 倒退阶段目标速度 (mm/s)，保持平缓兼顾倒立摆稳定 */
+#define DETOUR_PAPER_LEN_MM 100.0f       /* 白纸沿行进方向长度 (mm) */
+#define DETOUR_LATERAL_MM 170.0f         /* 绕纸横向中心偏移: 纸半宽50 + 车半宽90 + 30mm余量 (mm) */
+#define DETOUR_CLEAR_MM 150.0f           /* 纸前/纸后原地转向净空 (>= 车对角线半径134.5mm) */
+#define DETOUR_SPEED_MM_S 150.0f         /* 绕行与找线速度 (mm/s) */
+#define DETOUR_TURN_SPEED_MM_S 80.0f     /* 原地差速转向的轮速 (mm/s) */
+#define DETOUR_TURN_MIN_SPEED_MM_S 35.0f /* 原地转向接近目标角时的最低轮速 (mm/s)，防过冲 */
+#define DETOUR_TURN_SLOW_DEG 20.0f       /* 原地转向末端线性减速区间 (deg) */
+#define DETOUR_TURN_TOL_DEG 2.0f         /* 转到位角度容差 (deg) */
+#define DETOUR_WHEEL_BASE_MM 150.0f      /* 左右轮中心距(差速转向半径)，实车实测后修改 */
+#define DETOUR_HEADING_KP 120.0f         /* 直行/倒退段航向保持比例 (mm/s per rad)，0=关闭航向修正 */
+#define DETOUR_TURN_TIMEOUT_MS 2800U     /* 单次原地 90° 转向超时 (ms)，留足加速与减速余量 */
+#define DETOUR_REJOIN_MIN_MM 40.0f       /* 垂直回线至少走过此距离后再允许压线触发，防刚转完误触 */
+#define DETOUR_REJOIN_MAX_MM 250.0f      /* 垂直回线最大横移里程 (mm)，略大于 DETOUR_LATERAL_MM 防止冲出白底 */
+#define DETOUR_SENSOR_OFFSET_MM 55.0f    /* 压线后补走的前伸距 (mm)，使左右轮轴中心落到黑线附近再原地回正 */
+#define DETOUR_ALIGN_LOCK_DEG 35.0f      /* 原地回正阶段 |航向|<=此角度且中区 4 路压线即提前锁定交还循迹 */
+#define TEST_DETOUR_MOD3 1U              /* 测试17 上电默认模拟识别的模3动作: 0直行/1左绕/2右绕 */
 
 /* ============================= 默认控制参数与跑道规则参数 ============================= */
 /* 旋转倒立摆串级外环：摆杆倾角 PID + 水平臂位置 P -> 输出电机目标转速 (counts/s) */
@@ -176,15 +216,17 @@
 #define DEFAULT_UPRIGHT_KI 1.3f
 #define DEFAULT_UPRIGHT_KD 4.0f
 /* 水平臂位置回中 Kp: >0 将摆臂拉回启动朝向; =0 允许沿滑环自由 360° 旋转 */
-#define DEFAULT_ARM_POS_KP 1.0f
+#define DEFAULT_ARM_POS_KP 1.5f
+/* 外环位置-倾角耦合积分系数 (deg/count): >0 且 arm_pos_kp>0 时自动吸收静态零点偏移，0=关闭 */
+#define DEFAULT_ARM_POS_ZERO_K 0.0008f
 
 /* 旋转倒立摆串级内环：TIM8 编码器电机速度闭环 PI -> 输出 PWM (-10000~10000) */
 #define DEFAULT_VELOCITY_KP 3.50f
 #define DEFAULT_VELOCITY_KI 0.20f
 
 /* 底盘循迹转向环 PD (输出为左右轮差速偏移量 mm/s) */
-#define DEFAULT_TURN_KP 300.0f
-#define DEFAULT_TURN_KD 10.0f
+#define DEFAULT_TURN_KP -250.0f
+#define DEFAULT_TURN_KD 0.0f
 /* 转向极性: 若实际跑偏左时反而向右打方向，请将此宏改为 -1.0f */
 #define TURN_OUTPUT_SIGN (1.0f)
 
@@ -197,7 +239,7 @@
 #define LAP_MIN_CORNERS 4U                 /* 一圈至少需检测通过 4 个 90° 直角弯 */
 #define CORNER_DETECT_MIN_BITS 3U          /* 单侧 >=3 路黑线且对侧边缘白底视为直角特征 */
 #define CORNER_COOLDOWN_MS 600U            /* 同一直角拐角防重复计数冷却时间 (ms) */
-#define LAP_FINISH_BY_CROSS_MIN_MM 3200.0f /* 行驶超过此里程后若压过横向起终点全黑线也可判定完赛 */
+#define LAP_FINISH_BY_CROSS_MIN_MM 2000.0f /* 行驶超过此里程后若压过横向起终点全黑线也可判定完赛 */
 
 /* ============================= 片内 Flash 掉电保存参数区 ============================= */
 /* STM32F103VET6 共 512KB Flash (256 页 × 2KB/页)，使用最后一页 0x0807F800 保存参数 */

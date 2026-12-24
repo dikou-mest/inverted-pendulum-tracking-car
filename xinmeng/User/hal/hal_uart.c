@@ -6,11 +6,12 @@
  *          - ZERO / SAVE          : 标定当前角度为零点 / 保存全部参数到 Flash
  *          - TEL=1 / TEL=0        : 开启或关闭 20Hz 实时曲线遥测流
  *          - MODE=0 / MODE=1      : 切换循迹模式 / 纯平衡模式
- *          - P1= / I1= / D1= / POS= / P2= / I2= / P3= / D3= / SPD= : 在线改参
+ *          - P1= / I1= / D1= / POS= / PK= / P2= / I2= / P3= / D3= / SPD= : 在线改参
  */
 #include "hal_uart.h"
 #include "app_config.h"
 #include "app_system.h"
+#include "hal_camera.h"
 #include "hal_flash.h"
 #include "usart.h"
 #include <stdio.h>
@@ -20,7 +21,7 @@
 #define UART_RX_RING_SIZE   128U
 #define UART_CMD_LINE_SIZE  64U
 
-static uint8_t s_ble_rx_byte = 0U;                  /* 单字节中断接收暂存变量 */
+static uint8_t s_ble_rx_byte = 0U;                  /* 单字节中断接收暂存变量 (USART2) */
 static volatile uint8_t s_rx_ring[UART_RX_RING_SIZE]; /* USART2 中断接收环形队列 */
 static volatile uint16_t s_rx_head = 0U;            /* 环形队列写指针（中断内递增） */
 static volatile uint16_t s_rx_tail = 0U;            /* 环形队列读指针（主循环递增） */
@@ -54,10 +55,15 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
         }
         HAL_UART_Receive_IT(&huart2, &s_ble_rx_byte, 1U);
     }
+    else if (huart->Instance == USART1)
+    {
+        /* 视觉数字识别模块帧解析 (AA d1 d2 d3 55)，使用 hal_camera 统一缓冲 */
+        hal_camera_rx_cplt_isr();
+    }
 }
 
 /**
- * @brief HAL 串口异常回调：遇到溢出错误 (ORE) 时清除标志并自动恢复接收，防止蓝牙断流卡死
+ * @brief HAL 串口异常回调：遇到溢出错误 (ORE) 时清除标志并自动恢复接收，防止蓝牙/视觉断流卡死
  */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
@@ -65,6 +71,10 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     {
         __HAL_UART_CLEAR_OREFLAG(huart);
         HAL_UART_Receive_IT(&huart2, &s_ble_rx_byte, 1U);
+    }
+    else if (huart->Instance == USART1)
+    {
+        hal_camera_error_isr();
     }
 }
 
@@ -77,7 +87,7 @@ void hal_uart_send_string(const char *str)
     {
         return;
     }
-    HAL_UART_Transmit(&huart2, (const uint8_t *)str, (uint16_t)strlen(str), 10U);
+    HAL_UART_Transmit(&huart2, (const uint8_t *)str, (uint16_t)strlen(str), 20U);
 }
 
 /**
@@ -144,6 +154,19 @@ static void uart_exec_line(const char *cmd,
     {
         params->arm_pos_kp = strtof(cmd + 4, NULL);
     }
+    else if (strncmp(cmd, "PK=", 3) == 0)
+    {
+        float val = strtof(cmd + 3, NULL);
+        if (val < 0.0f)
+        {
+            val = 0.0f;
+        }
+        else if (val > PENDULUM_POS_ZERO_K_MAX)
+        {
+            val = PENDULUM_POS_ZERO_K_MAX;
+        }
+        params->arm_pos_zero_k = val;
+    }
     else if (strncmp(cmd, "P2=", 3) == 0)
     {
         params->velocity_kp = strtof(cmd + 3, NULL);
@@ -207,16 +230,25 @@ void hal_uart_poll_commands(ctrl_params_t *params,
         }
     }
 
-    /* 遥测字段说明: A=倾角, T=目标转速, VP=TIM8转速, PP=摆杆PWM, Pos=臂位置, V=车速, D=里程, E=循迹偏差 */
+    /* 遥测字段说明: t=运行时间ms, st=系统状态, A=倾角deg, G=角速度deg/s, T=目标转速, VP=TIM8转速, PP=摆杆PWM, Pos=臂位置, AI=外环积分, VI=内环积分, PB=位置耦合偏置deg */
+    (void)trk;
     if (s_ble_tel_en && (sys->tick_ms - s_last_tel_ms) >= BLE_TELEMETRY_MS)
     {
         s_last_tel_ms = sys->tick_ms;
-        char tel[112]; /* 串口遥测文本格式化缓冲 */
+        char tel[144]; /* 串口遥测文本格式化缓冲 */
         snprintf(tel, sizeof(tel),
-                 "A:%.2f,T:%.0f,VP:%.0f,PP:%ld,Pos:%ld,V:%.0f,D:%.0f,E:%.2f\r\n",
-                 att->pendulum_angle_deg, ctrl->pendulum_target_cps,
-                 ctrl->pendulum_speed_cps, (long)ctrl->motor_pwm_p, (long)ctrl->pendulum_pos_cnt,
-                 ctrl->forward_speed, ctrl->odom_distance_mm, trk->line_error);
+                 "t:%lu,st:%u,A:%.2f,G:%.1f,T:%.0f,VP:%.0f,PP:%ld,Pos:%ld,AI:%.0f,VI:%.0f,PB:%.2f\r\n",
+                 (unsigned long)ctrl->run_time_ms,
+                 (unsigned)sys->state,
+                 att->pendulum_angle_deg,
+                 att->pendulum_gyro_dps,
+                 ctrl->pendulum_target_cps,
+                 ctrl->pendulum_speed_cps,
+                 (long)ctrl->motor_pwm_p,
+                 (long)ctrl->pendulum_pos_cnt,
+                 ctrl->angle_err_sum,
+                 ctrl->vel_err_integral,
+                 ctrl->pos_zero_bias_deg);
         hal_uart_send_string(tel);
     }
 }

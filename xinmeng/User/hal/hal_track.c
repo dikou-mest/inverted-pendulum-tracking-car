@@ -2,9 +2,9 @@
  * @file    hal_track.c
  * @brief   8 路数字灰度循迹采集、加权重心偏差与正方形跑道直角特征识别实现
  * @note    传感器布局（车尾向前看，从左到右，实测左右方向与原理图引脚顺序相反，已按实车倒序排布）：
- *          bit7(PA8)=-3.5, bit6(PC11)=-2.5, bit5(PD0)=-1.5, bit4(PD2)=-0.5,
- *          bit3(PD7)=+0.5, bit2(PB3)=+1.5, bit1(PB4)=+2.5, bit0(PB5)=+3.5。
- *          压黑线为高电平 (TRACK_BLACK_LEVEL = GPIO_PIN_SET)。
+ *          bit7(PA8)=-12.0, bit6(PC11)=-3.5, bit5(PD0)=-1.5, bit4(PD2)=-0.5,
+ *          bit3(PD7)=+0.5, bit2(PB3)=+1.5, bit1(PB4)=+3.5, bit0(PB5)=+12.0。
+ *          压黑线为低电平 (TRACK_BLACK_LEVEL = GPIO_PIN_RESET)。
  */
 #include "hal_track.h"
 #include "app_config.h"
@@ -27,9 +27,9 @@ static const track_pin_t s_track_pins[TRACK_SENSOR_NUM] = {
     { GPIOB, GPIO_PIN_5 }    /* idx 7 -> bit0 (最右) */
 };
 
-/* 对称重心加权系数，总有效偏差区间为 [-3.5, +3.5] */
+/* 对称重心加权系数，总有效偏差区间为 [-12.0, +12.0]（外侧两档加重以增强急弯回正力度） */
 static const float s_track_weights[TRACK_SENSOR_NUM] = {
-    -3.5f, -2.5f, -1.5f, -0.5f, 0.5f, 1.5f, 2.5f, 3.5f
+    -5.0f, -3.5f, -1.5f, -0.5f, 0.5f, 1.5f, 3.5f, 5.0f
 };
 
 /**
@@ -84,23 +84,38 @@ void hal_track_update(track_state_t *out)
     }
 
     /* 赛道重心偏差与丢线保护 */
+    uint8_t mid_cnt = ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U) +
+                      ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U); /* 中间 4 路 (bit5~bit2) 压线数 */
     if (count > 0U)
     {
         out->line_lost = 0U;
-        out->line_error = weighted_sum / (float)count;
+        if (mid_cnt <= 3U && (bits & 0x80U) && (bits & 0x01U) == 0U)
+        {
+            /* 连续锐角/急弯直通：中间 4 路压线 <= 3 且仅最左侧压线，直接给满左转偏差防中心稀释 */
+            out->line_error = -12.0f;
+        }
+        else if (mid_cnt <= 3U && (bits & 0x01U) && (bits & 0x80U) == 0U)
+        {
+            /* 连续锐角/急弯直通：中间 4 路压线 <= 3 且仅最右侧压线，直接给满右转偏差防中心稀释 */
+            out->line_error = 12.0f;
+        }
+        else
+        {
+            out->line_error = weighted_sum / (float)count;
+        }
         out->last_valid_error = out->line_error;
     }
     else
     {
         out->line_lost = 1U;
-        /* 短暂脱线时维持上次有效转向方向的极限偏差 (±3.5)，帮助车头快速找回急弯黑线 */
+        /* 短暂脱线时维持上次有效转向方向的极限偏差 (±12.0)，帮助车头快速找回急弯黑线 */
         if (out->last_valid_error > 0.3f)
         {
-            out->line_error = 3.5f;
+            out->line_error = 12.0f;
         }
         else if (out->last_valid_error < -0.3f)
         {
-            out->line_error = -3.5f;
+            out->line_error = -12.0f;
         }
         else
         {

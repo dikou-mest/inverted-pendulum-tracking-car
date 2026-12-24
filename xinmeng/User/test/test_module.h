@@ -4,9 +4,8 @@
  * @note    使用方式：
  *          1. 在 app_config.h 中设置 APP_TEST_ENABLE = 1，并把 APP_TEST_TYPE 改为要跑的测试编号；
  *          2. 编译下载后主循环会每拍调用一次 app_test_run()，各测试函数内部用 static init_flag
- *             完成一次性初始化；测试日志同时输出到 USART1 (PA9=TX, 115200bps，测试主控制台，
- *             接 USB-TTL 查看) 与 USART2 (PA2/PA3, 230400bps，蓝牙日志镜像)，其中 TEST_UART
- *             的收发在 USART1 PA9/PA10 上完成；
+ *             完成一次性初始化；测试日志统一输出到 USART2 (PA2/PA3, 230400bps)，
+ *             USART1 (PA9/PA10, 115200) 留给视觉数字识别模块（仅 TEST_UART 旧用例会借用）；
  *          3. 测完把 APP_TEST_ENABLE 改回 0 即恢复整车正常模式（system_init + TIM6 5ms 闭环）。
  *
  *          单元测试模式下 main() 不会调用 system_init()，因此 TIM6 5ms 闭环中断不会启动，
@@ -23,7 +22,7 @@
 typedef enum
 {
     TEST_NONE = 0,             /* 正常整车模式（不执行单元测试） */
-    TEST_UART = 1,             /* USART1 (PA9=TX, PA10=RX, 115200) 心跳 + 回显收发测试 */
+    TEST_UART = 1,             /* 旧 USART1 (PA9/PA10 115200) 收发测试（接视觉模块时勿用） */
     TEST_LED = 2,              /* 板载 LED (PB15) 闪烁测试 */
     TEST_KEY = 3,              /* 4 路独立按键 (PC0~PC3) 消抖与短/长按事件测试 */
     TEST_BUZZER = 4,           /* 有源蜂鸣器 (PA7，低电平触发) 间歇发声测试 */
@@ -38,7 +37,8 @@ typedef enum
     TEST_WHEEL_SPEED_PID = 13, /* 底盘左右轮前馈 + PI 速度闭环（FireWater 6 通道: 左实际,左目标,左PWM,右实际,右目标,右PWM） */
     TEST_PENDULUM_CTRL = 14,   /* 倒立摆串级直立控制（仅摆杆通道，TIM6 5ms 中断，FireWater 6 通道输出） */
     TEST_PIT_5MS = 15,         /* TIM6 5ms (200Hz) 中断节拍与采样/控制调度链路测试 */
-    TEST_TRACK_FOLLOW = 16     /* 底盘纯循迹闭环测试（车轮循迹，KEY1 启停，FireWater 8 通道输出） */
+    TEST_TRACK_FOLLOW = 16,    /* 底盘纯循迹闭环测试（车轮循迹，KEY1 启停，FireWater 8 通道输出） */
+    TEST_DETOUR = 17           /* 纯底盘模3绕行测试（不驱动摆杆；KEY1 开始并触发数字绕行，FireWater 输出） */
 } test_type_t;
 
 /**

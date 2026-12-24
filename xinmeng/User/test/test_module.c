@@ -3,7 +3,7 @@
  * @brief   分模块硬件自检 / 单元测试实现（仿 car_v1.0 debug.c 的 cyt4bb7_test 框架）
  * @note    约定：
  *          - 每个 test_xxx() 每次调用只推进一步，首次调用用 static init_flag 完成模块初始化；
- *          - 日志统一经 test_log() -> USART2 (230400bps) 输出，不依赖 printf/microlib；
+ *          - 日志统一经 test_log() / test_uart_send() -> USART1 (PA9, 115200bps) 输出，不依赖 printf/microlib；
  *          - 5ms 节拍类测试用 HAL_Delay(5) 软件定时模拟（受 SysTick 粒度影响实际略大于 5ms，
  *            仅用于验证功能与接线/极性，精确闭环调参请在正常模式或 TEST_PIT_5MS 下进行）。
  */
@@ -21,6 +21,7 @@
 #include "mw_attitude.h"
 #include "mw_interrupt.h"
 #include "mw_pendulum_ctrl.h"
+#include "mw_detour.h"
 #include "usart.h"
 #include <math.h>
 #include <stdarg.h>
@@ -30,17 +31,19 @@
 /* ================================ 通用日志与参数辅助 ================================ */
 
 /**
- * @brief 经 USART1 (PA9=TX, 115200 8N1) 发送指定长度字符串（测试主控制台）
- * @note  128 字节约需 11.1ms 发送时间，超时给足 100ms，防止长日志被截断
+ * @brief 经测试调试串口 USART1 (PA9, 115200bps) 发送字符串
  */
-static void test_send_uart1(const char *str, uint16_t len)
+static void test_uart_send(const char *str)
 {
-    HAL_UART_Transmit(&huart1, (const uint8_t *)str, len, 100U);
+    if (str == NULL)
+    {
+        return;
+    }
+    HAL_UART_Transmit(&huart1, (const uint8_t *)str, (uint16_t)strlen(str), 25U);
 }
 
 /**
- * @brief 格式化字符串并同时输出到 USART1 (PA9, 115200) 与 USART2 (PA2, 230400) 日志口
- * @note  测试数据从 PA9 接 USB-TTL 即可查看；USART2 保留蓝牙/原调试口镜像输出
+ * @brief 格式化字符串并经 USART1 (PA9, 115200bps) 输出测试日志
  */
 static void test_log(const char *fmt, ...)
 {
@@ -55,8 +58,7 @@ static void test_log(const char *fmt, ...)
     len = (uint16_t)strlen(buf);
     if (len > 0U)
     {
-        test_send_uart1(buf, len); /* 测试主控制台 USART1 (PA9) */
-        hal_uart_send_string(buf); /* 镜像到 USART2 日志口 */
+        test_uart_send(buf); /* 测试日志统一走 USART1 (PA9, 115200) */
     }
 }
 
@@ -70,6 +72,7 @@ static void test_load_default_params(ctrl_params_t *p)
     p->upright_ki = DEFAULT_UPRIGHT_KI;
     p->upright_kd = DEFAULT_UPRIGHT_KD;
     p->arm_pos_kp = DEFAULT_ARM_POS_KP;
+    p->arm_pos_zero_k = DEFAULT_ARM_POS_ZERO_K;
     p->velocity_kp = DEFAULT_VELOCITY_KP;
     p->velocity_ki = DEFAULT_VELOCITY_KI;
     p->turn_kp = DEFAULT_TURN_KP;
@@ -96,8 +99,7 @@ static void test_uart(void)
 
     if (!init_flag)
     {
-        HAL_UART_Transmit(&huart1, (const uint8_t *)banner, (uint16_t)strlen(banner), 20U);
-        test_log("\r\n=== TEST_UART: USART1 PA9(TX)/PA10(RX) 115200 8N1 ===\r\n");
+        test_uart_send(banner);
         test_log("connect USB-TTL (RX<-PA9, TX->PA10, GND), echo received bytes\r\n");
         init_flag = 1U;
         last_ms = HAL_GetTick();
@@ -127,15 +129,11 @@ static void test_uart(void)
         }
     }
 
-    /* 每 500ms 经 PA9 发一条心跳，并在 USART2 日志中提示已发送 */
+    /* 每 500ms 经 PA9 发一条心跳 */
     if ((HAL_GetTick() - last_ms) >= 500U)
     {
-        char msg[64]; /* PA9 心跳文本 */
-        int n;
         last_ms = HAL_GetTick();
-        n = snprintf(msg, sizeof(msg), "USART1(PA9/PA10) TX OK, tick=%lu ms\r\n", (unsigned long)last_ms);
-        HAL_UART_Transmit(&huart1, (const uint8_t *)msg, (uint16_t)n, 20U);
-        test_log("UART1 sent tick=%lu ms\r\n", (unsigned long)last_ms);
+        test_log("USART1(PA9/PA10) TX OK, tick=%lu ms\r\n", (unsigned long)last_ms);
     }
     HAL_Delay(1U);
 }
@@ -566,6 +564,7 @@ static void test_flash(void)
         write_p.upright_ki = 7.25f;
         write_p.upright_kd = 33.75f;
         write_p.arm_pos_kp = 0.35f;
+        write_p.arm_pos_zero_k = 0.0012f;
         write_p.velocity_kp = 2.25f;
         write_p.velocity_ki = 0.45f;
         write_p.turn_kp = 66.5f;
@@ -642,17 +641,26 @@ static void test_pend_speed_pid(void)
                 (1.0f - PENDULUM_SPEED_FILTER_ALPHA) * speed_lpf;
 
     float vel_err = target_cps - speed_lpf; /* 内环转速误差 */
-    err_sum += vel_err;
-    if (err_sum > PENDULUM_VEL_INT_MAX)
+    float cand_err_sum = err_sum + vel_err;
+    if (cand_err_sum > PENDULUM_VEL_INT_MAX)
     {
-        err_sum = PENDULUM_VEL_INT_MAX;
+        cand_err_sum = PENDULUM_VEL_INT_MAX;
     }
-    else if (err_sum < -PENDULUM_VEL_INT_MAX)
+    else if (cand_err_sum < -PENDULUM_VEL_INT_MAX)
     {
-        err_sum = -PENDULUM_VEL_INT_MAX;
+        cand_err_sum = -PENDULUM_VEL_INT_MAX;
     }
 
-    float pwm_f = DEFAULT_VELOCITY_KP * vel_err + DEFAULT_VELOCITY_KI * err_sum; /* 内环 PI 浮点 PWM */
+    float pwm_f = DEFAULT_VELOCITY_KP * vel_err + DEFAULT_VELOCITY_KI * cand_err_sum; /* 内环 PI 浮点 PWM */
+    if ((pwm_f > (float)MOTOR_PWM_SAFE_MAX && vel_err > 0.0f) ||
+        (pwm_f < -(float)MOTOR_PWM_SAFE_MAX && vel_err < 0.0f))
+    {
+        pwm_f = DEFAULT_VELOCITY_KP * vel_err + DEFAULT_VELOCITY_KI * err_sum;
+    }
+    else
+    {
+        err_sum = cand_err_sum;
+    }
     int32_t pwm = (int32_t)pwm_f;
     if (pwm > MOTOR_PWM_SAFE_MAX)
     {
@@ -669,8 +677,7 @@ static void test_pend_speed_pid(void)
                             speed_lpf, target_cps, (long)pwm);
     if (line_len > 0)
     {
-        test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
-        hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
+        test_uart_send(line); /* USART1 PA9 115200 输出 */
     }
     HAL_Delay(5U);
 }
@@ -760,8 +767,7 @@ static void test_wheel_speed_pid(void)
                             spd_r, target_mm_s, (long)pwm_r);
     if (line_len > 0)
     {
-        test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
-        hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
+        test_uart_send(line); /* USART1 PA9 115200 输出 */
     }
     HAL_Delay(5U);
 }
@@ -825,8 +831,7 @@ static void test_pendulum_ctrl(void)
                             g_ctrl_state.pendulum_target_cps); /* ch5 外环输出 (= 内环目标) */
     if (line_len > 0)
     {
-        test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
-        hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
+        test_uart_send(line); /* USART1 PA9 115200 输出 */
     }
     HAL_Delay(1U);
 }
@@ -986,8 +991,233 @@ static void test_track_follow(void)
                                 (long)pwm_l, (long)pwm_r);
         if (line_len > 0)
         {
-            test_send_uart1(line, (uint16_t)line_len); /* USART1 PA9 115200 */
-            hal_uart_send_string(line);                /* USART2 PA2 230400 镜像 */
+            test_uart_send(line); /* USART1 PA9 115200 输出 */
+        }
+    }
+    HAL_Delay(5U);
+}
+
+/* ================================ 17. 纯底盘模3绕行测试 ================================ */
+
+static const char *test_detour_mode_name(uint8_t mod3)
+{
+    switch (mod3)
+    {
+    case 0U:  return "M0 STRAIGHT";
+    case 1U:  return "M1 LEFT";
+    case 2U:  return "M2 RIGHT";
+    default:  return "M? UNKNOWN";
+    }
+}
+
+static const char *test_detour_state_name(uint8_t st)
+{
+    switch (st)
+    {
+    case 0U:  return "IDLE";
+    case 1U:  return "WAIT";
+    case 2U:  return "M0_GO";
+    case 3U:  return "BACKUP";
+    case 4U:  return "TURN1";
+    case 5U:  return "STR1";
+    case 6U:  return "TURN2";
+    case 7U:  return "STR2";
+    case 8U:  return "TURN3";
+    case 9U:  return "REJOIN";
+    case 10U: return "OFFSET";
+    case 11U: return "ALIGN";
+    default:  return "UNK";
+    }
+}
+
+static void test_detour_oled_draw_header(uint8_t running, uint8_t mod3, uint8_t det_st)
+{
+    char buf[24];
+    snprintf(buf, sizeof(buf), "TEST17 DETOUR [%s]", running ? "RUN " : "STOP");
+    hal_oled_show_line(0U, buf);
+    snprintf(buf, sizeof(buf), "Mode: %s", test_detour_mode_name(mod3));
+    hal_oled_show_line(1U, buf);
+    snprintf(buf, sizeof(buf), "St:%02u %s", (unsigned)det_st, test_detour_state_name(det_st));
+    hal_oled_show_line(2U, buf);
+}
+
+static void test_detour_oled_draw_track(const track_state_t *trk)
+{
+    char bits[9];
+    char buf[24];
+    for (uint8_t i = 0U; i < 8U; i++)
+    {
+        bits[i] = ((trk->bits >> (7U - i)) & 1U) ? '1' : '0';
+    }
+    bits[8] = '\0';
+    snprintf(buf, sizeof(buf), "Trk:%s e:%+5.2f", bits, trk->line_error);
+    hal_oled_show_line(3U, buf);
+}
+
+/**
+ * @brief 纯底盘数字绕行测试（不驱动倒立摆电机）：循迹 -> 遇全白(10×10白纸)停车模拟识别 -> 倒退绕纸/直行 -> 回线
+ * @note  - 上电默认暂停，默认模拟动作取 TEST_DETOUR_MOD3 (0=直行压纸, 1=左绕, 2=右绕)
+ *        - 按键：KEY1 启动/急停；停止态下 KEY2=直行(M0)、KEY3=左绕(M1)、KEY4=右绕(M2)
+ *        - OLED：第0行运行状态，第1行当前模式，第2行绕行状态机（运行中仅在状态变化时刷新），第3行循迹（停止态 200ms 刷新）
+ *        - 仅 USART2(PA2,230400) 按 FireWater 协议每 5 拍输出 8 通道：
+ *          "绕行状态,循迹偏差,左目标,左实际,右目标,右实际,左PWM,右PWM\n"
+ *          (状态: 0循迹 1白纸停车等待 2直行过纸 3倒退留净空 4转90 5横移 6回正 7长直行 8回转90 9垂直找线 10补前伸距 11原地回正)
+ */
+static void test_detour(void)
+{
+    static uint8_t init_flag = 0U;
+    static uint8_t running = 0U;       /* 0=暂停, 1=运行 */
+    static uint8_t detour_mod3 = (uint8_t)(TEST_DETOUR_MOD3 % 3U);
+    static uint8_t last_det_st = 0xFFU;
+    static uint32_t last_oled_ms = 0U;
+    static uint8_t log_div = 0U;
+    static uint32_t last_ms = 0U;
+    static float spd_l = 0.0f;
+    static float spd_r = 0.0f;
+    static float sum_l = 0.0f;
+    static float sum_r = 0.0f;
+    static float prev_line_err = 0.0f;
+    static ctrl_params_t params;
+    char line[96];
+
+    if (!init_flag)
+    {
+        hal_gpio_init();
+        hal_encoder_init();
+        hal_motor_init();
+        hal_oled_init();
+        hal_oled_clear();
+        test_load_default_params(&params);
+        hal_motor_stop_all();
+        mw_detour_reset();
+        detour_mod3 = (uint8_t)(TEST_DETOUR_MOD3 % 3U);
+        last_det_st = mw_detour_get_state();
+        test_detour_oled_draw_header(0U, detour_mod3, last_det_st);
+        hal_oled_show_line(5U, "K1:Start/Stop");
+        hal_oled_show_line(6U, "K2:Str K3:Lft K4:Rgt");
+        hal_oled_show_line(7U, "White->Wait1s->Action");
+        last_oled_ms = HAL_GetTick();
+        init_flag = 1U;
+        last_ms = last_oled_ms;
+    }
+
+    /* KEY1 短按切换 暂停/运行；停止态下 KEY2/KEY3/KEY4 切换 直行/左绕/右绕 */
+    hal_key_scan_5ms();
+    if (hal_key_take_short(KEY_2) && !running)
+    {
+        detour_mod3 = 0U;
+        test_detour_oled_draw_header(0U, detour_mod3, mw_detour_get_state());
+    }
+    if (hal_key_take_short(KEY_3) && !running)
+    {
+        detour_mod3 = 1U;
+        test_detour_oled_draw_header(0U, detour_mod3, mw_detour_get_state());
+    }
+    if (hal_key_take_short(KEY_4) && !running)
+    {
+        detour_mod3 = 2U;
+        test_detour_oled_draw_header(0U, detour_mod3, mw_detour_get_state());
+    }
+
+    if (hal_key_take_short(KEY_1))
+    {
+        running = (uint8_t)(running ? 0U : 1U);
+        hal_led_set(running);
+        if (!running)
+        {
+            hal_motor_stop_all();
+            mw_detour_reset();
+            sum_l = 0.0f;
+            sum_r = 0.0f;
+            spd_l = 0.0f;
+            spd_r = 0.0f;
+            prev_line_err = g_track.line_error;
+        }
+        else
+        {
+            hal_encoder_clear_all();
+            mw_detour_reset();
+            mw_detour_set_mock(1U, detour_mod3, DETOUR_MOCK_WAIT_MS);
+            sum_l = 0.0f;
+            sum_r = 0.0f;
+            spd_l = 0.0f;
+            spd_r = 0.0f;
+            prev_line_err = g_track.line_error;
+            last_ms = HAL_GetTick();
+        }
+        last_det_st = mw_detour_get_state();
+        test_detour_oled_draw_header(running, detour_mod3, last_det_st);
+    }
+
+    if (!running)
+    {
+        hal_track_update(&g_track);
+        uint32_t now_idle = HAL_GetTick();
+        if ((now_idle - last_oled_ms) >= 200U)
+        {
+            last_oled_ms = now_idle;
+            test_detour_oled_draw_track(&g_track);
+        }
+        HAL_Delay(5U);
+        return;
+    }
+
+    uint32_t now_ms = HAL_GetTick();
+    uint32_t dt_ms = now_ms - last_ms;
+    if (dt_ms == 0U)
+    {
+        dt_ms = 1U;
+    }
+    last_ms = now_ms;
+
+    hal_track_update(&g_track);
+
+    const float mm_per_cnt = (float)(M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* mm/cnt */
+    float dl_mm = (float)hal_encoder_get_left_delta() * mm_per_cnt;
+    float dr_mm = (float)hal_encoder_get_right_delta() * mm_per_cnt;
+    float raw_vl = dl_mm * 1000.0f / (float)dt_ms;
+    float raw_vr = dr_mm * 1000.0f / (float)dt_ms;
+    spd_l = WHEEL_SPEED_FILTER_ALPHA * raw_vl + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_l;
+    spd_r = WHEEL_SPEED_FILTER_ALPHA * raw_vr + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_r;
+
+    /* 默认循迹 PD 目标轮速 */
+    float d_line = g_track.line_error - prev_line_err;
+    prev_line_err = g_track.line_error;
+    float turn_diff = TURN_OUTPUT_SIGN * (params.turn_kp * g_track.line_error +
+                                          params.turn_kd * d_line);
+    float target_vl = params.base_speed_mm_s + turn_diff;
+    float target_vr = params.base_speed_mm_s - turn_diff;
+
+    /* 绕行状态机接管时覆盖轮速目标 */
+    if (mw_detour_step(dl_mm, dr_mm, (float)dt_ms / 1000.0f, &g_track, &target_vl, &target_vr))
+    {
+        prev_line_err = g_track.line_error; /* 回线后 PD 无扰切换 */
+    }
+
+    /* 运行中仅在绕行状态编号变化时刷新第 2 行，避免软件 I2C 周期阻塞控制节拍 */
+    uint8_t cur_det_st = mw_detour_get_state();
+    if (cur_det_st != last_det_st)
+    {
+        char buf[24];
+        last_det_st = cur_det_st;
+        snprintf(buf, sizeof(buf), "St:%02u %s", (unsigned)cur_det_st, test_detour_state_name(cur_det_st));
+        hal_oled_show_line(2U, buf);
+    }
+
+    int32_t pwm_l = test_wheel_pi(target_vl, spd_l, &sum_l);
+    int32_t pwm_r = test_wheel_pi(target_vr, spd_r, &sum_r);
+    hal_motor_set_duty(pwm_l, pwm_r);
+
+    if (++log_div >= 5U)
+    {
+        log_div = 0U;
+        int line_len = snprintf(line, sizeof(line), "%u,%.2f,%.0f,%.0f,%.0f,%.0f,%ld,%ld\n",
+                                (unsigned)cur_det_st, g_track.line_error,
+                                target_vl, spd_l, target_vr, spd_r,
+                                (long)pwm_l, (long)pwm_r);
+        if (line_len > 0)
+        {
+            test_uart_send(line); /* USART1 PA9 115200 输出 */
         }
     }
     HAL_Delay(5U);
@@ -1050,8 +1280,11 @@ void app_test_run(test_type_t type)
     case TEST_TRACK_FOLLOW:
         test_track_follow();
         break;
+    case TEST_DETOUR:
+        test_detour();
+        break;
     default:
-        hal_uart_send_string("Invalid test type! set APP_TEST_ENABLE=1 & APP_TEST_TYPE=1..16\r\n");
+        test_uart_send("Invalid test type! set APP_TEST_ENABLE=1 & APP_TEST_TYPE=1..17\r\n");
         HAL_Delay(500U);
         break;
     }

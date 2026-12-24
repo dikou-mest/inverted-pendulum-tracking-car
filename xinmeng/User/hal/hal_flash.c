@@ -13,11 +13,11 @@ typedef struct
 {
     uint32_t magic;       /* 固定魔数 FLASH_PARAM_MAGIC ("XM19") */
     uint32_t version;     /* 结构体版本号，结构体布局改动时递增以防读旧脏数据 */
-    ctrl_params_t params; /* 控制参数主体 (当前为 11 个 float = 44 字节) */
+    ctrl_params_t params; /* 控制参数主体 (当前为 12 个 float = 48 字节) */
     uint32_t checksum;    /* 前面所有字的 XOR 累加校验和 */
 } flash_param_record_t;
 
-#define FLASH_RECORD_VER 2U
+#define FLASH_RECORD_VER 3U
 
 /**
  * @brief 计算结构体的 32 位校验和，防止掉电损坏或未初始化 Flash 被误读

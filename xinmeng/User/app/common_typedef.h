@@ -138,6 +138,7 @@ typedef struct
     float upright_ki;      /* 倒立摆外环直立 Ki (deg*tick -> counts/s，补偿静差并维持角加速度) */
     float upright_kd;      /* 倒立摆外环阻尼 Kd (deg/s -> 目标电机转速 counts/s) */
     float arm_pos_kp;      /* 外环水平臂位置回中 Kp (counts -> counts/s，设为 0 则不拉回初始朝向) */
+    float arm_pos_zero_k;  /* 外环位置-倾角耦合积分系数 (deg/count，>0 且 arm_pos_kp>0 时自动吸收静态零点偏移，0=关闭) */
     float velocity_kp;     /* 倒立摆内环 TIM8 电机速度闭环 Kp */
     float velocity_ki;     /* 倒立摆内环 TIM8 电机速度闭环 Ki */
     float turn_kp;         /* 循迹转向外环 Kp (line_error -> 左右轮差速 mm/s) */
@@ -158,6 +159,9 @@ typedef struct
     int32_t pendulum_pos_cnt;  /* 摆杆电机相对启动时刻的累计脉冲位置 (TIM8) */
     float pendulum_target_cps; /* 串级外环下发的摆杆电机目标转速 (counts/s) */
     float pendulum_speed_cps;  /* TIM8 实测并低通滤波后的摆杆电机当前转速 (counts/s) */
+    float angle_err_sum;       /* 外环倾角积分观测值 (s_angle_err_sum) */
+    float vel_err_integral;    /* 内环速度积分观测值 (s_vel_err_integral) */
+    float pos_zero_bias_deg;   /* 外环位置-倾角耦合偏置观测值 (deg) */
 
     float wheel_speed_l;    /* 左轮实时线速度 (mm/s) */
     float wheel_speed_r;    /* 右轮实时线速度 (mm/s) */
@@ -185,7 +189,7 @@ typedef struct
     volatile sys_state_t state;   /* 当前系统状态 (ISR 与主循环共同访问) */
     volatile run_mode_t run_mode; /* 当前发车模式 (循迹 / 纯平衡) */
     screen_mode_t screen_mode;    /* 当前 OLED 显示页面 */
-    uint8_t param_select_idx;     /* 调参页光标选中的参数序号 (0~11) */
+    uint8_t param_select_idx;     /* 调参页光标选中的参数序号 (0~12) */
 
     volatile uint32_t tick_ms;      /* 主循环更新的系统毫秒时间戳 (HAL_GetTick) */
     volatile uint32_t ctrl_isr_cnt; /* TIM6 5ms 中断累计触发次数 (用于核查中断是否正常运行) */
@@ -195,6 +199,13 @@ typedef struct
     uint8_t sensor_fault;     /* 1=WDD35D4 角度传感器 ADC 采集故障 */
     uint8_t flash_loaded;     /* 1=开机时成功从片内 Flash 恢复过历史参数 */
     uint8_t flash_saved_flag; /* 1=最近一次参数修改已保存至 Flash (HOME 页显示 '*') */
+
+    /* ===== 视觉数字识别结果 (USART1 帧 AA d1 d2 d3 55) ===== */
+    uint8_t digit_valid; /* 1=已收到至少一帧有效三位数 */
+    uint8_t digit_d1;    /* 百位 0~9 */
+    uint8_t digit_d2;    /* 十位 0~9 */
+    uint8_t digit_d3;    /* 个位 0~9 */
+    uint8_t digit_mod3;  /* 三位数模 3 结果 0~2 */
 } system_status_t;
 
 #endif /* __COMMON_TYPEDEF_H__ */

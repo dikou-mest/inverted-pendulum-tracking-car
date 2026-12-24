@@ -15,9 +15,11 @@
 #include "hal_oled.h"
 #include "hal_track.h"
 #include "hal_uart.h"
+#include "hal_camera.h"
 #include "mw_attitude.h"
 #include "mw_interrupt.h"
 #include "mw_pendulum_ctrl.h"
+#include "mw_detour.h"
 #include <math.h>
 #include <string.h>
 
@@ -38,6 +40,7 @@ static void load_default_params(ctrl_params_t *p)
     p->upright_ki = DEFAULT_UPRIGHT_KI;
     p->upright_kd = DEFAULT_UPRIGHT_KD;
     p->arm_pos_kp = DEFAULT_ARM_POS_KP;
+    p->arm_pos_zero_k = DEFAULT_ARM_POS_ZERO_K;
     p->velocity_kp = DEFAULT_VELOCITY_KP;
     p->velocity_ki = DEFAULT_VELOCITY_KI;
     p->turn_kp = DEFAULT_TURN_KP;
@@ -118,6 +121,17 @@ static void adjust_selected_param(int8_t dir, uint8_t coarse)
                                     : RUN_MODE_TRACK;
         trigger_beep_ms(PROMPT_BEEP_SHORT_MS);
         return;
+    case 12U:
+        g_ctrl_params.arm_pos_zero_k += 0.0001f * factor;
+        if (g_ctrl_params.arm_pos_zero_k < 0.0f)
+        {
+            g_ctrl_params.arm_pos_zero_k = 0.0f;
+        }
+        else if (g_ctrl_params.arm_pos_zero_k > PENDULUM_POS_ZERO_K_MAX)
+        {
+            g_ctrl_params.arm_pos_zero_k = PENDULUM_POS_ZERO_K_MAX;
+        }
+        break;
     default:
         break;
     }
@@ -141,6 +155,8 @@ uint8_t system_request_start(void)
         trigger_beep_ms(PROMPT_BEEP_SHORT_MS);
         return 0U;
     }
+    uint8_t dummy = 0U;
+    (void)hal_camera_take_digits(&dummy, &dummy, &dummy, &dummy); /* 丢弃发车前残留未读数字帧 */
     mw_pendulum_ctrl_reset(&g_ctrl_state);
     g_sys_status.state = SYS_STATE_RUNNING;
     trigger_beep_ms(PROMPT_START_MS);
@@ -181,12 +197,12 @@ static void handle_keys(void)
         hal_oled_clear();
     }
 
-    /* KEY2 长按：在调参页内循环选中下一个参数项 (共 12 项) */
+    /* KEY2 长按：在调参页内循环选中下一个参数项 (共 13 项) */
     if (hal_key_take_long(KEY_2))
     {
         if (g_sys_status.screen_mode == SCREEN_MODE_PARAMS)
         {
-            g_sys_status.param_select_idx = (uint8_t)((g_sys_status.param_select_idx + 1U) % 12U);
+            g_sys_status.param_select_idx = (uint8_t)((g_sys_status.param_select_idx + 1U) % 13U);
         }
     }
 
@@ -341,6 +357,7 @@ void system_init(void)
     hal_encoder_init();
     hal_oled_init();
     hal_uart_init();
+    hal_camera_init(); /* USART1 视觉数字帧中断接收 (AA d1 d2 d3 55) */
 
     mw_attitude_init(&g_attitude);
     mw_pendulum_ctrl_init(&g_ctrl_state);
@@ -378,6 +395,32 @@ void system_init(void)
 }
 
 /**
+ * @brief 消费视觉数字识别模块的新帧：更新 OLED 显示数据并在循迹纸前停车态触发对应模 3 动作
+ */
+static void handle_camera_digits(void)
+{
+    uint8_t d1 = 0U;   /* 百位 */
+    uint8_t d2 = 0U;   /* 十位 */
+    uint8_t d3 = 0U;   /* 个位 */
+    uint8_t mod3 = 0U; /* 模3结果 */
+
+    if (hal_camera_take_digits(&d1, &d2, &d3, &mod3))
+    {
+        g_sys_status.digit_d1 = d1;
+        g_sys_status.digit_d2 = d2;
+        g_sys_status.digit_d3 = d3;
+        g_sys_status.digit_mod3 = mod3;
+        g_sys_status.digit_valid = 1U;
+
+        /* 仅循迹运行态接受绕行触发；其它状态只更新显示不动作 */
+        if (g_sys_status.state == SYS_STATE_RUNNING && g_sys_status.run_mode == RUN_MODE_TRACK)
+        {
+            mw_detour_trigger(mod3);
+        }
+    }
+}
+
+/**
  * @brief 主循环非实时任务更新入口
  */
 void system_update(void)
@@ -387,6 +430,7 @@ void system_update(void)
     g_sys_status.tick_ms = HAL_GetTick();
 
     handle_keys();
+    handle_camera_digits();
     update_audio_visual_prompts();
     hal_uart_poll_commands(&g_ctrl_params, &g_attitude, &g_ctrl_state, &g_track, &g_sys_status);
 
