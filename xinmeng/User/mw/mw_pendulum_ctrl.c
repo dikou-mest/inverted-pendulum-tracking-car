@@ -26,6 +26,10 @@ static float s_wheel_err_sum_l = 0.0f;   /* 底盘左轮速度环积分累积 */
 static float s_wheel_err_sum_r = 0.0f;   /* 底盘右轮速度环积分累积 */
 static float s_prev_line_err = 0.0f;     /* 上一拍循迹偏差，用于转向 PD 的 D 项 */
 static uint32_t s_last_corner_ms = 0U;   /* 上一次检测到直角弯的时间戳 (消抖冷却用) */
+static uint16_t s_finish_brake_ms = 0U;  /* 完赛主动刹停剩余倒计时 (ms，>0 时底盘 0 速闭环减速) */
+static uint16_t s_sharp_turn_ms = 0U;    /* 连续锐角开环单轮转弯剩余时长 (ms) */
+static uint16_t s_sharp_turn_cd_ms = 0U; /* 锐角开环转弯结束后的冷却倒计时 (ms) */
+static int8_t s_sharp_turn_dir = 0;      /* +1=左轮正转右轮反转, -1=左轮反转右轮正转 */
 
 /**
  * @brief 浮点限幅工具函数
@@ -82,6 +86,10 @@ void mw_pendulum_ctrl_reset(pendulum_ctrl_state_t *ctrl)
     s_wheel_err_sum_r = 0.0f;
     s_prev_line_err = 0.0f;
     s_last_corner_ms = 0U;
+    s_finish_brake_ms = 0U;
+    s_sharp_turn_ms = 0U;
+    s_sharp_turn_cd_ms = 0U;
+    s_sharp_turn_dir = 0;
     mw_detour_reset();
     hal_encoder_clear_all();
     hal_motor_stop_all();
@@ -164,6 +172,10 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         s_wheel_err_sum_l = 0.0f;
         s_wheel_err_sum_r = 0.0f;
         s_prev_line_err = trk->line_error;
+        s_finish_brake_ms = 0U;
+        s_sharp_turn_ms = 0U;
+        s_sharp_turn_cd_ms = 0U;
+        s_sharp_turn_dir = 0;
         return;
     }
 
@@ -186,29 +198,53 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
 
     if (sys->run_mode == RUN_MODE_TRACK)
     {
-        uint8_t detour_busy = mw_detour_busy(); /* 1=纸前停车等待或绕行占用中（屏蔽直角弯/完赛判定） */
-
-        if (!detour_busy && trk->corner_dir != 0U &&
-            (ctrl->run_time_ms - s_last_corner_ms) >= CORNER_COOLDOWN_MS)
+        if (s_finish_brake_ms > 0U)
         {
-            s_last_corner_ms = ctrl->run_time_ms;
-            ctrl->corner_count++;
+            /* 完赛主动刹停倒计时：到期后切断全部三路电机并切入 FINISHED */
+            if (s_finish_brake_ms > CTRL_PERIOD_MS)
+            {
+                s_finish_brake_ms -= CTRL_PERIOD_MS;
+            }
+            else
+            {
+                s_finish_brake_ms = 0U;
+                hal_motor_stop_all();
+                ctrl->motor_pwm_l = 0;
+                ctrl->motor_pwm_r = 0;
+                ctrl->motor_pwm_p = 0;
+                sys->state = SYS_STATE_FINISHED;
+                return;
+            }
         }
-
-        /* 有效单圈里程：扣除绕行轨迹相对沿黑线直行多出来的里程，防止提前判定完赛 */
-        float eff_odom = ctrl->odom_distance_mm - mw_detour_lap_extra_mm();
-        uint8_t lap_done_by_odom = (!detour_busy && eff_odom >= params->lap_distance_mm &&
-                                    ctrl->corner_count >= LAP_MIN_CORNERS) ? 1U : 0U;  /* 里程+直角弯达标标志 */
-        uint8_t lap_done_by_cross = (!detour_busy && eff_odom >= LAP_FINISH_BY_CROSS_MIN_MM &&
-                                     trk->cross_line) ? 1U : 0U;                       /* 超里程后压终点横线标志 */
-        if (lap_done_by_odom || lap_done_by_cross)
+        else
         {
-            hal_motor_stop_all();
-            ctrl->motor_pwm_l = 0;
-            ctrl->motor_pwm_r = 0;
-            ctrl->motor_pwm_p = 0;
-            sys->state = SYS_STATE_FINISHED;
-            return;
+            uint8_t detour_busy = mw_detour_busy(); /* 1=纸前停车等待或绕行占用中（屏蔽直角弯/完赛判定） */
+
+            if (!detour_busy && trk->corner_dir != 0U &&
+                (ctrl->run_time_ms - s_last_corner_ms) >= CORNER_COOLDOWN_MS)
+            {
+                s_last_corner_ms = ctrl->run_time_ms;
+                ctrl->corner_count++;
+            }
+
+            /* 唯一完赛停车条件：扣除绕行多余里程后的有效里程到达固定阈值 params->lap_distance_mm */
+            float eff_odom = ctrl->odom_distance_mm - mw_detour_lap_extra_mm();
+            if (!detour_busy && eff_odom >= params->lap_distance_mm)
+            {
+                if (LAP_FINISH_BRAKE_MS > 0U)
+                {
+                    s_finish_brake_ms = LAP_FINISH_BRAKE_MS;
+                }
+                else
+                {
+                    hal_motor_stop_all();
+                    ctrl->motor_pwm_l = 0;
+                    ctrl->motor_pwm_r = 0;
+                    ctrl->motor_pwm_p = 0;
+                    sys->state = SYS_STATE_FINISHED;
+                    return;
+                }
+            }
         }
     }
 
@@ -287,7 +323,42 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         float target_vl; /* 左轮目标线速度 (mm/s) */
         float target_vr; /* 右轮目标线速度 (mm/s) */
 
-        if (mw_detour_step(dl_mm, dr_mm, CTRL_DT_S, trk, &target_vl, &target_vr))
+        if (s_finish_brake_ms > 0U)
+        {
+            /* 完赛主动刹停阶段：底盘目标速度置零，借助轮速 PI 快速停稳 */
+            target_vl = 0.0f;
+            target_vr = 0.0f;
+            ctrl->turn_pwm = 0;
+            s_sharp_turn_ms = 0U;
+            s_prev_line_err = trk->line_error;
+        }
+        else if (s_sharp_turn_ms > 0U)
+        {
+            /* 连续锐角开环自转执行中：一轮 +220mm/s 正转，另一轮 -180mm/s 反转 */
+            if (s_sharp_turn_dir > 0)
+            {
+                target_vl = SHARP_TURN_FWD_SPEED_MM_S;
+                target_vr = -SHARP_TURN_REV_SPEED_MM_S;
+            }
+            else
+            {
+                target_vl = -SHARP_TURN_REV_SPEED_MM_S;
+                target_vr = SHARP_TURN_FWD_SPEED_MM_S;
+            }
+            ctrl->turn_pwm = (int32_t)(target_vl - target_vr);
+            s_prev_line_err = trk->line_error;
+
+            if (s_sharp_turn_ms > CTRL_PERIOD_MS)
+            {
+                s_sharp_turn_ms -= CTRL_PERIOD_MS;
+            }
+            else
+            {
+                s_sharp_turn_ms = 0U;
+                s_sharp_turn_cd_ms = SHARP_TURN_COOLDOWN_MS;
+            }
+        }
+        else if (mw_detour_step(dl_mm, dr_mm, CTRL_DT_S, trk, &target_vl, &target_vr))
         {
             /* 绕行状态机接管：记录当前偏差用于回线后 PD 的无扰切换 */
             ctrl->turn_pwm = (int32_t)(target_vl - target_vr);
@@ -295,15 +366,61 @@ void mw_pendulum_ctrl_step_5ms(system_status_t *sys,
         }
         else
         {
-            float d_line = trk->line_error - s_prev_line_err; /* 赛道偏差一阶差分 */
-            s_prev_line_err = trk->line_error;
-            float turn_diff_mm_s = TURN_OUTPUT_SIGN * (params->turn_kp * trk->line_error +
-                                                       params->turn_kd * d_line); /* 左右轮差速转向偏移 (mm/s) */
-            ctrl->turn_pwm = (int32_t)turn_diff_mm_s;
+            if (s_sharp_turn_cd_ms > CTRL_PERIOD_MS)
+            {
+                s_sharp_turn_cd_ms -= CTRL_PERIOD_MS;
+            }
+            else
+            {
+                s_sharp_turn_cd_ms = 0U;
+            }
 
-            /* 差速分配：左轮基准 + turn_diff，右轮基准 - turn_diff（若极性反改 TURN_OUTPUT_SIGN） */
-            target_vl = params->base_speed_mm_s + turn_diff_mm_s; /* 左轮目标线速度 (mm/s) */
-            target_vr = params->base_speed_mm_s - turn_diff_mm_s; /* 右轮目标线速度 (mm/s) */
+            /* 锐角/急弯开环触发检测：非横线、中间 4 路压线 <= 3 且单侧最外路压线 */
+            uint8_t mid_cnt = ((trk->bits >> 5U) & 1U) + ((trk->bits >> 4U) & 1U) +
+                              ((trk->bits >> 3U) & 1U) + ((trk->bits >> 2U) & 1U);
+            uint8_t left_edge = ((trk->bits & 0x80U) != 0U && (trk->bits & 0x01U) == 0U) ? 1U : 0U;
+            uint8_t right_edge = ((trk->bits & 0x01U) != 0U && (trk->bits & 0x80U) == 0U) ? 1U : 0U;
+
+            if (SHARP_TURN_TIME_MS > 0U && s_sharp_turn_cd_ms == 0U &&
+                !trk->cross_line && mid_cnt <= 3U && (left_edge || right_edge))
+            {
+                /* 自动跟随当前转向环极性 (TURN_OUTPUT_SIGN * turn_kp)，确保单轮转向与正常循迹同向 */
+                float err_sign = left_edge ? -1.0f : 1.0f;
+                float kp_sign = (params->turn_kp < 0.0f) ? -1.0f : 1.0f;
+                float dir_val = TURN_OUTPUT_SIGN * kp_sign * err_sign;
+                s_sharp_turn_dir = (dir_val >= 0.0f) ? 1 : -1;
+                s_sharp_turn_ms = (SHARP_TURN_TIME_MS > CTRL_PERIOD_MS)
+                                      ? (uint16_t)(SHARP_TURN_TIME_MS - CTRL_PERIOD_MS)
+                                      : 0U;
+                if (s_sharp_turn_ms == 0U)
+                {
+                    s_sharp_turn_cd_ms = SHARP_TURN_COOLDOWN_MS;
+                }
+                if (s_sharp_turn_dir > 0)
+                {
+                    target_vl = SHARP_TURN_FWD_SPEED_MM_S;
+                    target_vr = -SHARP_TURN_REV_SPEED_MM_S;
+                }
+                else
+                {
+                    target_vl = -SHARP_TURN_REV_SPEED_MM_S;
+                    target_vr = SHARP_TURN_FWD_SPEED_MM_S;
+                }
+                ctrl->turn_pwm = (int32_t)(target_vl - target_vr);
+                s_prev_line_err = trk->line_error;
+            }
+            else
+            {
+                float d_line = trk->line_error - s_prev_line_err; /* 赛道偏差一阶差分 */
+                s_prev_line_err = trk->line_error;
+                float turn_diff_mm_s = TURN_OUTPUT_SIGN * (params->turn_kp * trk->line_error +
+                                                           params->turn_kd * d_line); /* 左右轮差速转向偏移 (mm/s) */
+                ctrl->turn_pwm = (int32_t)turn_diff_mm_s;
+
+                /* 差速分配：左轮基准 + turn_diff，右轮基准 - turn_diff（若极性反改 TURN_OUTPUT_SIGN） */
+                target_vl = params->base_speed_mm_s + turn_diff_mm_s; /* 左轮目标线速度 (mm/s) */
+                target_vr = params->base_speed_mm_s - turn_diff_mm_s; /* 右轮目标线速度 (mm/s) */
+            }
         }
 
         int32_t pwm_l = compute_wheel_pi(target_vl, ctrl->wheel_speed_l, &s_wheel_err_sum_l); /* 左轮限幅 PWM */

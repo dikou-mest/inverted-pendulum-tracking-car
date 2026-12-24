@@ -59,21 +59,27 @@ void hal_track_update(track_state_t *out)
     out->bits = bits;
     out->active_count = count;
 
-    /* 横向起跑/终点全黑线判定：压线总数 >= 6 且最左(bit7)与最右(bit0)同时为黑 */
-    out->cross_line = (count >= 6U && (bits & 0x80U) && (bits & 0x01U)) ? 1U : 0U;
+    /* 分区计数：左半区(bit7~4)、右半区(bit3~0)、中区(bit5~2) */
+    uint8_t left_cnt  = ((bits >> 7U) & 1U) + ((bits >> 6U) & 1U) + ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U);
+    uint8_t right_cnt = ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U) + ((bits >> 1U) & 1U) + (bits & 1U);
+    uint8_t mid_cnt   = ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U) + ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U);
 
-    /* 识别 90° 直角弯特征：
+    /* 横向起跑/终点停车黑线判定（兼容偏角与单路漏检，不与单侧直角/锐角混淆）：
+     * 左右半区均至少 2 路压黑、中区至少 3 路压黑，且总压线 >= 6 或（>= 5 且左右外区 bit7|6、bit1|0 均有压线） */
+    uint8_t both_halves = (left_cnt >= 2U && right_cnt >= 2U) ? 1U : 0U;
+    uint8_t wide_span   = ((bits & 0xC0U) != 0U && (bits & 0x03U) != 0U) ? 1U : 0U;
+    out->cross_line = (both_halves && mid_cnt >= 3U &&
+                       (count >= 6U || (count >= 5U && wide_span))) ? 1U : 0U;
+
+    /* 识别 90° 直角弯特征（与 cross_line 互斥，防止停车线被误计为拐角）：
      * - 左直角：左半区至少 3 路且最左端(bit7)压线，同时最右端(bit0)为空白；
      * - 右直角：右半区至少 3 路且最右端(bit0)压线，同时最左端(bit7)为空白。 */
-    uint8_t left_cnt = ((bits >> 7U) & 1U) + ((bits >> 6U) & 1U) + ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U);  /* 左半边 4 路压线数 */
-    uint8_t right_cnt = ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U) + ((bits >> 1U) & 1U) + (bits & 1U);          /* 右半边 4 路压线数 */
-
-    if (count >= CORNER_DETECT_MIN_BITS && count <= 6U &&
+    if (!out->cross_line && count >= CORNER_DETECT_MIN_BITS && count <= 6U &&
         left_cnt >= CORNER_DETECT_MIN_BITS && (bits & 0x01U) == 0U && (bits & 0x80U))
     {
         out->corner_dir = 1U; /* 左直角特征 */
     }
-    else if (count >= CORNER_DETECT_MIN_BITS && count <= 6U &&
+    else if (!out->cross_line && count >= CORNER_DETECT_MIN_BITS && count <= 6U &&
              right_cnt >= CORNER_DETECT_MIN_BITS && (bits & 0x80U) == 0U && (bits & 0x01U))
     {
         out->corner_dir = 2U; /* 右直角特征 */
@@ -84,20 +90,13 @@ void hal_track_update(track_state_t *out)
     }
 
     /* 赛道重心偏差与丢线保护 */
-    uint8_t mid_cnt = ((bits >> 5U) & 1U) + ((bits >> 4U) & 1U) +
-                      ((bits >> 3U) & 1U) + ((bits >> 2U) & 1U); /* 中间 4 路 (bit5~bit2) 压线数 */
     if (count > 0U)
     {
         out->line_lost = 0U;
-        if (mid_cnt <= 3U && (bits & 0x80U) && (bits & 0x01U) == 0U)
+        if (out->cross_line)
         {
-            /* 连续锐角/急弯直通：中间 4 路压线 <= 3 且仅最左侧压线，直接给满左转偏差防中心稀释 */
-            out->line_error = -12.0f;
-        }
-        else if (mid_cnt <= 3U && (bits & 0x01U) && (bits & 0x80U) == 0U)
-        {
-            /* 连续锐角/急弯直通：中间 4 路压线 <= 3 且仅最右侧压线，直接给满右转偏差防中心稀释 */
-            out->line_error = 12.0f;
+            /* 经过横向起终点线时直行通过，避免个别探头漏检触发转向抖动 */
+            out->line_error = 0.0f;
         }
         else
         {

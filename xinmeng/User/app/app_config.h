@@ -24,7 +24,7 @@
  * 1=UART(USART1 115200 旧调试口) 2=LED 3=KEY 4=BUZZER 5=ANGLE_ADC 6=ATTITUDE 7=TRACK 8=ENCODER
  * 9=MOTOR 10=OLED 11=FLASH 12=PEND_SPEED_PID 13=WHEEL_SPEED_PID 14=PENDULUM_CTRL 15=PIT_5MS
  * 16=TRACK_FOLLOW 17=DETOUR(纯底盘绕行测试) */
-#define APP_TEST_TYPE 17
+#define APP_TEST_TYPE 8
 
 /* ============================= LED / 蜂鸣器 / 独立按键 ============================= */
 /* 用户板载状态指示 LED (PB15): 运行常亮，待机慢闪，停机/倒地/故障快闪 */
@@ -226,20 +226,25 @@
 
 /* 底盘循迹转向环 PD (输出为左右轮差速偏移量 mm/s) */
 #define DEFAULT_TURN_KP -250.0f
-#define DEFAULT_TURN_KD 0.0f
+#define DEFAULT_TURN_KD -1.0f
 /* 转向极性: 若实际跑偏左时反而向右打方向，请将此宏改为 -1.0f */
 #define TURN_OUTPUT_SIGN (1.0f)
+
+/* 连续锐角/急弯开环自转参数（中间4路压线<=3且单侧最外路压线时触发：一轮正转 +220、另一轮反转 -180） */
+#define SHARP_TURN_TIME_MS 1700U          /* 开环急弯自转持续时长 (ms)，按需调整此宏控制转弯角度；0=关闭 */
+#define SHARP_TURN_FWD_SPEED_MM_S 220.0f  /* 开环急弯自转正转轮目标速度 (mm/s) */
+#define SHARP_TURN_REV_SPEED_MM_S 50.0f  /* 开环急弯自转反转轮目标速度大小 (mm/s，实际输出为负) */
+#define SHARP_TURN_COOLDOWN_MS 400U       /* 单次开环自转结束后的防连续误触发冷却时间 (ms) */
 
 /* 默认零点、基础巡航速度与正方形赛道判定阈值 */
 /* 本车实测摆杆竖直最高点原始角: ADC=1955 / 1.575V / raw=-7.79°，
  * 故把软件零点设为 -7.79°，闭环时 pendulum_angle_deg = raw - (-7.79) 在最高点正好为 0° */
 #define DEFAULT_ZERO_ANGLE_DEG (-7.79f)
 #define DEFAULT_BASE_SPEED_MM_S 220.0f
-#define DEFAULT_LAP_DISTANCE_MM 4000.0f    /* 100cm x 100cm 正方形跑道一圈周长 4000mm */
-#define LAP_MIN_CORNERS 4U                 /* 一圈至少需检测通过 4 个 90° 直角弯 */
-#define CORNER_DETECT_MIN_BITS 3U          /* 单侧 >=3 路黑线且对侧边缘白底视为直角特征 */
+#define DEFAULT_LAP_DISTANCE_MM 2800.0f    /* 完赛固定里程阈值 (mm)，唯一完赛停车条件（可在 OLED 调参页在线微调） */
+#define CORNER_DETECT_MIN_BITS 3U          /* 单侧 >=3 路黑线且对侧边缘白底视为直角特征（仅用于显示计数） */
 #define CORNER_COOLDOWN_MS 600U            /* 同一直角拐角防重复计数冷却时间 (ms) */
-#define LAP_FINISH_BY_CROSS_MIN_MM 2000.0f /* 行驶超过此里程后若压过横向起终点全黑线也可判定完赛 */
+#define LAP_FINISH_BRAKE_MS 180U           /* 到达固定里程后先底盘 0 速主动刹停时长 (ms)，再切断三路电机防惯性滑行 */
 
 /* ============================= 片内 Flash 掉电保存参数区 ============================= */
 /* STM32F103VET6 共 512KB Flash (256 页 × 2KB/页)，使用最后一页 0x0807F800 保存参数 */

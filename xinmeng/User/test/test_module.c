@@ -348,39 +348,82 @@ static void test_track(void)
 /* ================================ 8. 三路编码器测试 ================================ */
 
 /**
- * @brief 每 5ms 读清零三路编码器，按 100ms 窗口统计增量并换算左右轮线速度与摆杆电机转速
+ * @brief 每 5ms 读清零三路编码器，按 100ms 窗口统计增量并换算左右轮线速度、累计路程与摆杆电机转速/位置，
+ *        同时采样右轮 TIM4 两相引脚 PD12/PD13 的实时电平与 100ms 跳变次数用于排查缺相
  */
 static void test_encoder(void)
 {
     static uint8_t init_flag = 0U;
     static uint8_t div = 0U;
-    static int32_t acc_l = 0; /* 100ms 窗口左轮累计脉冲 */
-    static int32_t acc_r = 0; /* 100ms 窗口右轮累计脉冲 */
-    static int32_t acc_p = 0; /* 100ms 窗口摆杆电机累计脉冲 */
+    static int32_t acc_l = 0;   /* 100ms 窗口左轮累计脉冲 */
+    static int32_t acc_r = 0;   /* 100ms 窗口右轮累计脉冲 */
+    static int32_t acc_p = 0;   /* 100ms 窗口摆杆电机累计脉冲 */
+    static int32_t total_l = 0; /* 上电以来左轮总累计脉冲 */
+    static int32_t total_r = 0; /* 上电以来右轮总累计脉冲 */
+    static int32_t total_p = 0; /* 上电以来摆杆电机总累计脉冲 */
+    static uint8_t prev_d12 = 0U;
+    static uint8_t prev_d13 = 0U;
+    static uint8_t tog_d12 = 0U; /* 100ms 内 PD12 电平翻转次数 */
+    static uint8_t tog_d13 = 0U; /* 100ms 内 PD13 电平翻转次数 */
 
     if (!init_flag)
     {
         hal_encoder_init();
-        test_log("\r\n=== TEST_ENCODER: TIM2(L) TIM4(R) TIM8(P) ===\r\n");
+        total_l = 0;
+        total_r = 0;
+        total_p = 0;
+        prev_d12 = (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_12) == GPIO_PIN_SET) ? 1U : 0U;
+        prev_d13 = (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_13) == GPIO_PIN_SET) ? 1U : 0U;
+        tog_d12 = 0U;
+        tog_d13 = 0U;
+        test_log("\r\n=== TEST_ENCODER: TIM2(L) TIM4(R:PD12/PD13) TIM8(P) ===\r\n");
         init_flag = 1U;
     }
 
-    acc_l += hal_encoder_get_left_delta();
-    acc_r += hal_encoder_get_right_delta();
-    acc_p += hal_encoder_get_pendulum_delta();
+    int16_t dl = hal_encoder_get_left_delta();
+    int16_t dr = hal_encoder_get_right_delta();
+    int16_t dp = hal_encoder_get_pendulum_delta();
+    acc_l += dl;
+    acc_r += dr;
+    acc_p += dp;
+    total_l += dl;
+    total_r += dr;
+    total_p += dp;
+
+    uint8_t cur_d12 = (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_12) == GPIO_PIN_SET) ? 1U : 0U;
+    uint8_t cur_d13 = (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_13) == GPIO_PIN_SET) ? 1U : 0U;
+    if (cur_d12 != prev_d12)
+    {
+        tog_d12++;
+        prev_d12 = cur_d12;
+    }
+    if (cur_d13 != prev_d13)
+    {
+        tog_d13++;
+        prev_d13 = cur_d13;
+    }
 
     if (++div >= 20U)
     {
         const float window_s = 0.1f; /* 统计窗口 20 * 5ms = 100ms */
         const float mm_per_cnt = (float)(M_PI * WHEEL_DIAMETER_MM) / ENCODER_COUNTS_PER_REV; /* 单脉冲对应轮面位移 mm */
+        float dist_l = (float)total_l * mm_per_cnt;
+        float dist_r = (float)total_r * mm_per_cnt;
+        float dist_avg = 0.5f * (dist_l + dist_r);
         div = 0U;
-        test_log("L:%+4ld (%+6.0fmm/s) R:%+4ld (%+6.0fmm/s) P:%+5ld (%+7.0f/s)\r\n",
-                 (long)acc_l, (float)acc_l * mm_per_cnt / window_s,
-                 (long)acc_r, (float)acc_r * mm_per_cnt / window_s,
-                 (long)acc_p, (float)acc_p / window_s);
+        test_log("L:%+4ld(%+5.0f,%+6.1f) R:%+4ld(%+5.0f,%+6.1f) S:%+6.1f P:%+ld D12:%u(t%u) D13:%u(t%u)\r\n",
+                 (long)acc_l, (float)acc_l * mm_per_cnt / window_s, dist_l,
+                 (long)acc_r, (float)acc_r * mm_per_cnt / window_s, dist_r,
+                 dist_avg,
+                 (long)total_p,
+                 (unsigned)cur_d12, (unsigned)tog_d12,
+                 (unsigned)cur_d13, (unsigned)tog_d13);
+        (void)acc_p;
         acc_l = 0;
         acc_r = 0;
         acc_p = 0;
+        tog_d12 = 0U;
+        tog_d13 = 0U;
     }
     HAL_Delay(5U);
 }
@@ -889,6 +932,96 @@ static void test_pit_5ms(void)
 
 /* ================================ 16. 底盘纯循迹闭环测试 ================================ */
 
+typedef struct
+{
+    uint16_t active_ms; /* 正在执行的开环单轮转弯剩余时长 (ms) */
+    uint16_t cd_ms;     /* 转弯结束后的防连触发冷却倒计时 (ms) */
+    int8_t dir;         /* +1=左轮正转右轮反转, -1=左轮反转右轮正转 */
+} test_sharp_turn_t;
+
+static void test_sharp_turn_reset(test_sharp_turn_t *st)
+{
+    st->active_ms = 0U;
+    st->cd_ms = 0U;
+    st->dir = 0;
+}
+
+/**
+ * @brief 连续锐角/急弯开环单轮转弯步进（与 mw_pendulum_ctrl.c 逻辑完全一致）
+ * @return 1=开环转弯接管左右轮目标速度, 0=未触发
+ */
+static uint8_t test_sharp_turn_step(test_sharp_turn_t *st,
+                                    uint32_t dt_ms,
+                                    const track_state_t *trk,
+                                    float turn_kp,
+                                    float *target_vl,
+                                    float *target_vr)
+{
+    if (st->active_ms > 0U)
+    {
+        if (st->dir > 0)
+        {
+            *target_vl = SHARP_TURN_FWD_SPEED_MM_S;
+            *target_vr = -SHARP_TURN_REV_SPEED_MM_S;
+        }
+        else
+        {
+            *target_vl = -SHARP_TURN_REV_SPEED_MM_S;
+            *target_vr = SHARP_TURN_FWD_SPEED_MM_S;
+        }
+        if (st->active_ms > dt_ms)
+        {
+            st->active_ms = (uint16_t)(st->active_ms - dt_ms);
+        }
+        else
+        {
+            st->active_ms = 0U;
+            st->cd_ms = SHARP_TURN_COOLDOWN_MS;
+        }
+        return 1U;
+    }
+
+    if (st->cd_ms > dt_ms)
+    {
+        st->cd_ms = (uint16_t)(st->cd_ms - dt_ms);
+    }
+    else
+    {
+        st->cd_ms = 0U;
+    }
+
+    uint8_t mid_cnt = ((trk->bits >> 5U) & 1U) + ((trk->bits >> 4U) & 1U) +
+                      ((trk->bits >> 3U) & 1U) + ((trk->bits >> 2U) & 1U);
+    uint8_t left_edge = ((trk->bits & 0x80U) != 0U && (trk->bits & 0x01U) == 0U) ? 1U : 0U;
+    uint8_t right_edge = ((trk->bits & 0x01U) != 0U && (trk->bits & 0x80U) == 0U) ? 1U : 0U;
+
+    if (SHARP_TURN_TIME_MS > 0U && st->cd_ms == 0U &&
+        !trk->cross_line && mid_cnt <= 3U && (left_edge || right_edge))
+    {
+        float err_sign = left_edge ? -1.0f : 1.0f;
+        float kp_sign = (turn_kp < 0.0f) ? -1.0f : 1.0f;
+        float dir_val = TURN_OUTPUT_SIGN * kp_sign * err_sign;
+        st->dir = (dir_val >= 0.0f) ? 1 : -1;
+        st->active_ms = (SHARP_TURN_TIME_MS > dt_ms) ? (uint16_t)(SHARP_TURN_TIME_MS - dt_ms) : 0U;
+        if (st->active_ms == 0U)
+        {
+            st->cd_ms = SHARP_TURN_COOLDOWN_MS;
+        }
+        if (st->dir > 0)
+        {
+            *target_vl = SHARP_TURN_FWD_SPEED_MM_S;
+            *target_vr = -SHARP_TURN_REV_SPEED_MM_S;
+        }
+        else
+        {
+            *target_vl = -SHARP_TURN_REV_SPEED_MM_S;
+            *target_vr = SHARP_TURN_FWD_SPEED_MM_S;
+        }
+        return 1U;
+    }
+    return 0U;
+}
+
 /**
  * @brief 纯循迹闭环测试：8 路循迹 -> 转向 PD -> 左右轮差速目标 -> 前馈+PI 轮速环 -> PWM 驱动左右轮
  * @note  - 只驱动底盘左右轮，倒立摆电机保持关闭（不参与控制，也不会因摆杆倾倒而停机）
@@ -908,6 +1041,7 @@ static void test_track_follow(void)
     static float sum_l = 0.0f;         /* 左轮速度环积分累积 */
     static float sum_r = 0.0f;         /* 右轮速度环积分累积 */
     static float prev_line_err = 0.0f; /* 上一拍循迹偏差，用于转向 PD 的 D 项 */
+    static test_sharp_turn_t sharp_st = { 0 };
     static ctrl_params_t params;       /* 默认控制参数副本（转向/基础速度） */
     char line[80];                     /* FireWater 波形单行缓冲 */
 
@@ -936,9 +1070,11 @@ static void test_track_follow(void)
             spd_l = 0.0f;
             spd_r = 0.0f;
             prev_line_err = g_track.line_error;
+            test_sharp_turn_reset(&sharp_st);
         }
         else
         {
+            test_sharp_turn_reset(&sharp_st);
             last_ms = HAL_GetTick();
         }
     }
@@ -968,13 +1104,24 @@ static void test_track_follow(void)
     spd_l = WHEEL_SPEED_FILTER_ALPHA * raw_vl + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_l;
     spd_r = WHEEL_SPEED_FILTER_ALPHA * raw_vr + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_r;
 
-    /* 3. 转向外环 PD：赛道偏差 -> 左右轮差速 mm/s（与 mw_pendulum_ctrl.c 一致） */
-    float d_line = g_track.line_error - prev_line_err;
-    prev_line_err = g_track.line_error;
-    float turn_diff = TURN_OUTPUT_SIGN * (params.turn_kp * g_track.line_error +
-                                          params.turn_kd * d_line);
-    float target_vl = params.base_speed_mm_s + turn_diff; /* 左轮目标速度 mm/s */
-    float target_vr = params.base_speed_mm_s - turn_diff; /* 右轮目标速度 mm/s */
+    /* 3. 锐角开环单轮转弯优先，否则执行转向外环 PD（与 mw_pendulum_ctrl.c 一致） */
+    float turn_diff = 0.0f;
+    float target_vl = 0.0f;
+    float target_vr = 0.0f;
+    if (test_sharp_turn_step(&sharp_st, dt_ms, &g_track, params.turn_kp, &target_vl, &target_vr))
+    {
+        turn_diff = target_vl - target_vr;
+        prev_line_err = g_track.line_error;
+    }
+    else
+    {
+        float d_line = g_track.line_error - prev_line_err;
+        prev_line_err = g_track.line_error;
+        turn_diff = TURN_OUTPUT_SIGN * (params.turn_kp * g_track.line_error +
+                                        params.turn_kd * d_line);
+        target_vl = params.base_speed_mm_s + turn_diff; /* 左轮目标速度 mm/s */
+        target_vr = params.base_speed_mm_s - turn_diff; /* 右轮目标速度 mm/s */
+    }
 
     /* 4. 轮速内环：前馈 + PI -> PWM 并下发左右轮 */
     int32_t pwm_l = test_wheel_pi(target_vl, spd_l, &sum_l);
@@ -1077,6 +1224,7 @@ static void test_detour(void)
     static float sum_l = 0.0f;
     static float sum_r = 0.0f;
     static float prev_line_err = 0.0f;
+    static test_sharp_turn_t sharp_st = { 0 };
     static ctrl_params_t params;
     char line[96];
 
@@ -1132,12 +1280,14 @@ static void test_detour(void)
             spd_l = 0.0f;
             spd_r = 0.0f;
             prev_line_err = g_track.line_error;
+            test_sharp_turn_reset(&sharp_st);
         }
         else
         {
             hal_encoder_clear_all();
             mw_detour_reset();
             mw_detour_set_mock(1U, detour_mod3, DETOUR_MOCK_WAIT_MS);
+            test_sharp_turn_reset(&sharp_st);
             sum_l = 0.0f;
             sum_r = 0.0f;
             spd_l = 0.0f;
@@ -1180,18 +1330,31 @@ static void test_detour(void)
     spd_l = WHEEL_SPEED_FILTER_ALPHA * raw_vl + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_l;
     spd_r = WHEEL_SPEED_FILTER_ALPHA * raw_vr + (1.0f - WHEEL_SPEED_FILTER_ALPHA) * spd_r;
 
-    /* 默认循迹 PD 目标轮速 */
-    float d_line = g_track.line_error - prev_line_err;
-    prev_line_err = g_track.line_error;
-    float turn_diff = TURN_OUTPUT_SIGN * (params.turn_kp * g_track.line_error +
-                                          params.turn_kd * d_line);
-    float target_vl = params.base_speed_mm_s + turn_diff;
-    float target_vr = params.base_speed_mm_s - turn_diff;
+    float target_vl = 0.0f;
+    float target_vr = 0.0f;
 
-    /* 绕行状态机接管时覆盖轮速目标 */
-    if (mw_detour_step(dl_mm, dr_mm, (float)dt_ms / 1000.0f, &g_track, &target_vl, &target_vr))
+    /* 优先级：正在执行的锐角开环单轮转弯 -> 绕行状态机 -> 锐角触发/正常循迹 PD */
+    if (sharp_st.active_ms > 0U &&
+        test_sharp_turn_step(&sharp_st, dt_ms, &g_track, params.turn_kp, &target_vl, &target_vr))
+    {
+        prev_line_err = g_track.line_error;
+    }
+    else if (mw_detour_step(dl_mm, dr_mm, (float)dt_ms / 1000.0f, &g_track, &target_vl, &target_vr))
     {
         prev_line_err = g_track.line_error; /* 回线后 PD 无扰切换 */
+    }
+    else if (test_sharp_turn_step(&sharp_st, dt_ms, &g_track, params.turn_kp, &target_vl, &target_vr))
+    {
+        prev_line_err = g_track.line_error;
+    }
+    else
+    {
+        float d_line = g_track.line_error - prev_line_err;
+        prev_line_err = g_track.line_error;
+        float turn_diff = TURN_OUTPUT_SIGN * (params.turn_kp * g_track.line_error +
+                                              params.turn_kd * d_line);
+        target_vl = params.base_speed_mm_s + turn_diff;
+        target_vr = params.base_speed_mm_s - turn_diff;
     }
 
     /* 运行中仅在绕行状态编号变化时刷新第 2 行，避免软件 I2C 周期阻塞控制节拍 */
